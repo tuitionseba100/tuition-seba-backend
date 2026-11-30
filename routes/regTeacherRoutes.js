@@ -25,6 +25,19 @@ const checkApplyLimiter = rateLimit({
     message: { message: 'Too many verification attempts. Please try again after 15 minutes.' }
 });
 
+// Strict rate limiter for public teacher code recovery by phone
+const recoverCodeLimiter = rateLimit({
+    windowMs: 15 * 60 * 1000,
+    max: 5,
+    skipSuccessfulRequests: false,
+    standardHeaders: true,
+    legacyHeaders: false,
+    message: {
+        success: false,
+        message: 'অনেকবার চেষ্টা করা হয়েছে। নিরাপত্তার জন্য অনুগ্রহ করে ১৫ মিনিট পর আবার চেষ্টা করুন।'
+    }
+});
+
 
 router.get('/byPremiumCode/:premiumCode', authMiddleware, async (req, res) => {
     try {
@@ -724,6 +737,60 @@ router.post('/check-apply-possible', checkApplyLimiter, async (req, res) => {
     }
 });
 
+router.post('/recover-code', recoverCodeLimiter, async (req, res) => {
+    try {
+        const rawPhone = typeof req.body?.phone === 'string' ? req.body.phone.trim() : '';
+        const normalizedInput = convertNormal(rawPhone);
 
+        if (!/^01\d{9}$/.test(normalizedInput)) {
+            return res.status(400).json({
+                success: false,
+                message: 'অনুগ্রহ করে একটি সঠিক ১১ ডিজিটের মোবাইল নম্বর দিন (যেমন: 01XXXXXXXXX)।'
+            });
+        }
+
+        const last10 = normalizedInput.slice(-10);
+        const flexiblePattern = last10.split('').map(d => escapeRegex(d)).join('\\D*');
+        const phoneRegex = new RegExp(flexiblePattern);
+
+        const candidates = await RegTeacher.find({
+            premiumCode: { $exists: true, $ne: null, $ne: '' },
+            status: { $ne: 'suspended' },
+            $or: [
+                { phone: phoneRegex },
+                { alternativePhone: phoneRegex },
+                { whatsapp: phoneRegex }
+            ]
+        })
+            .select('premiumCode phone alternativePhone whatsapp')
+            .sort({ _id: -1 })
+            .limit(10)
+            .lean();
+
+        const matchedTeacher = candidates.find((t) =>
+            [t.phone, t.alternativePhone, t.whatsapp]
+                .filter(Boolean)
+                .some(p => convertNormal(String(p)) === normalizedInput)
+        );
+
+        if (!matchedTeacher || !matchedTeacher.premiumCode) {
+            return res.status(404).json({
+                success: false,
+                message: 'এই ফোন নম্বরের বিপরীতে কোনো Teacher Code পাওয়া যায়নি।'
+            });
+        }
+
+        // Return ONLY the teacher code — no other personal data
+        return res.json({
+            success: true,
+            teacherCode: matchedTeacher.premiumCode
+        });
+    } catch (err) {
+        return res.status(500).json({
+            success: false,
+            message: 'সার্ভারে সমস্যা হয়েছে। অনুগ্রহ করে কিছুক্ষণ পর আবার চেষ্টা করুন।'
+        });
+    }
+});
 
 module.exports = router;
