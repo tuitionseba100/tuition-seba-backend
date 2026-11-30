@@ -234,7 +234,9 @@ io.on('connection', (socket) => {
                 lastMessage: text,
                 lastSender: sender,
                 lastMessageAt: new Date(),
-                $inc: { unreadCount: (sender === 'member') ? 1 : 0 }
+                ...(sender === 'agent'
+                    ? { unreadCount: 0 }
+                    : { $inc: { unreadCount: (sender === 'member') ? 1 : 0 } })
             };
             if (sender === 'member') {
                 if (senderName) updateFields.name = senderName;

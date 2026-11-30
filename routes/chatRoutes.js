@@ -67,7 +67,10 @@ router.get('/history/:phone', async (req, res) => {
 // Lightweight unread check for navbar badge (avoids downloading all sessions)
 router.get('/unread-status', authMiddleware, async (req, res) => {
     try {
-        const hasUnread = !!(await ChatSession.exists({ unreadCount: { $gt: 0 } }));
+        const hasUnread = !!(await ChatSession.exists({
+            unreadCount: { $gt: 0 },
+            lastSender: { $ne: 'agent' }
+        }));
         res.json({ hasUnread });
     } catch (error) {
         res.status(500).json({ success: false, error: error.message });
@@ -79,24 +82,51 @@ router.get('/sessions', authMiddleware, async (req, res) => {
     try {
         const { search } = req.query;
         const limit = Math.min(parseInt(req.query.limit) || 100, 300);
-        let query = {};
+        const fields = 'phone name premiumCode assignedTo lastSender lastMessage lastMessageAt unreadCount';
+
         if (search && search.trim() !== '') {
             // Escape special characters to prevent invalid regex errors
             const escapedSearch = search.trim().replace(/[-\/\\^$*+?.()|[\]{}]/g, '\\$&');
-            query = {
+            const query = {
                 $or: [
                     { phone: { $regex: escapedSearch, $options: 'i' } },
                     { premiumCode: { $regex: escapedSearch, $options: 'i' } },
                     { name: { $regex: escapedSearch, $options: 'i' } }
                 ]
             };
+            const sessions = await ChatSession.find(query)
+                .select(fields)
+                .sort({ lastMessageAt: -1 })
+                .limit(limit)
+                .lean();
+            return res.json(sessions);
         }
-        const sessions = await ChatSession.find(query)
-            .select('phone name premiumCode assignedTo lastSender lastMessage lastMessageAt unreadCount')
-            .sort({ lastMessageAt: -1 })
-            .limit(limit)
-            .lean();
-        res.json(sessions);
+
+        // Always include unread sessions (even if older than latest 100) without increasing payload limit
+        const [unreadSessions, recentSessions] = await Promise.all([
+            ChatSession.find({ unreadCount: { $gt: 0 }, lastSender: { $ne: 'agent' } })
+                .select(fields)
+                .sort({ lastMessageAt: -1 })
+                .limit(50)
+                .lean(),
+            ChatSession.find({})
+                .select(fields)
+                .sort({ lastMessageAt: -1 })
+                .limit(limit)
+                .lean()
+        ]);
+
+        const seen = new Set();
+        const merged = [];
+        for (const s of [...unreadSessions, ...recentSessions]) {
+            if (!seen.has(s.phone)) {
+                seen.add(s.phone);
+                merged.push(s);
+            }
+        }
+        merged.sort((a, b) => new Date(b.lastMessageAt) - new Date(a.lastMessageAt));
+
+        res.json(merged);
     } catch (error) {
         res.status(500).json({ success: false, error: error.message });
     }
