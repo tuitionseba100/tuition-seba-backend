@@ -1839,6 +1839,74 @@ router.get('/:id/match-teachers', authMiddleware, async (req, res) => {
 
         const andFilters = [];
 
+        const expandLocationAliases = (val) => {
+            const trimmed = String(val || '').trim();
+            if (!trimmed) return [];
+            const lower = trimmed.toLowerCase();
+            if (lower === 'chattogram' || lower === 'chittagong') {
+                return ['Chattogram', 'Chittagong'];
+            }
+            return [trimmed];
+        };
+
+        // Match Division / District / Thana / Ward (regardless of tuition.area)
+        if (req.query.division && req.query.division !== 'all' && req.query.division !== 'All') {
+            const divVariants = expandLocationAliases(req.query.division);
+            if (divVariants.length > 0) {
+                andFilters.push({
+                    $or: divVariants.map(v => ({ division: new RegExp('^' + escapeRegex(v) + '$', 'i') }))
+                });
+            }
+        }
+
+        if (req.query.district && req.query.district !== 'all' && req.query.district !== 'All') {
+            const distVariants = expandLocationAliases(req.query.district);
+            if (distVariants.length > 0) {
+                const distOr = [];
+                distVariants.forEach(v => {
+                    const exactRegex = new RegExp('^' + escapeRegex(v) + '$', 'i');
+                    const containsRegex = new RegExp(escapeRegex(v), 'i');
+                    distOr.push(
+                        { district: exactRegex },
+                        { city: exactRegex },
+                        { currentArea: containsRegex },
+                        { expectedTuitionAreas: containsRegex }
+                    );
+                });
+                andFilters.push({ $or: distOr });
+            }
+        }
+
+        if (req.query.thana && req.query.thana !== 'all' && req.query.thana !== 'All') {
+            const thanaTrimmed = String(req.query.thana).trim();
+            if (thanaTrimmed) {
+                const exactRegex = new RegExp('^' + escapeRegex(thanaTrimmed) + '$', 'i');
+                const containsRegex = new RegExp(escapeRegex(thanaTrimmed), 'i');
+                andFilters.push({
+                    $or: [
+                        { thana: exactRegex },
+                        { currentArea: containsRegex },
+                        { expectedTuitionAreas: containsRegex }
+                    ]
+                });
+            }
+        }
+
+        if (req.query.union && req.query.union !== 'all' && req.query.union !== 'All') {
+            const unionTrimmed = String(req.query.union).trim();
+            if (unionTrimmed) {
+                const exactRegex = new RegExp('^' + escapeRegex(unionTrimmed) + '$', 'i');
+                const containsRegex = new RegExp(escapeRegex(unionTrimmed), 'i');
+                andFilters.push({
+                    $or: [
+                        { pourosova_union_ward: exactRegex },
+                        { currentArea: containsRegex },
+                        { expectedTuitionAreas: containsRegex }
+                    ]
+                });
+            }
+        }
+
         // Match areas (case-insensitive)
         const searchArea = req.query.area !== undefined ? req.query.area : tuition.area;
         if (searchArea && searchArea !== 'all') {
