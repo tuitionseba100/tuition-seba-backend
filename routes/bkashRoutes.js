@@ -95,7 +95,6 @@ router.get('/verify-tuition', async (req, res) => {
             tuitionCode: payment.tuitionCode,
             premiumCode: payment.premiumCode || '',
             tutorName: payment.tutorName || 'Registered Teacher',
-            tutorNumber: payment.tutorNumber || '',
             maskedPhone: maskedPhone
         });
     } catch (err) {

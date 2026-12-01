@@ -7,10 +7,12 @@ const path = require('path');
 const { deleteFromR2 } = require('../utils/r2Storage');
 const rateLimit = require('express-rate-limit');
 const crypto = require('crypto');
-const { authMiddleware } = require('../middleware/auth');
+const { authMiddleware, JWT_SECRET } = require('../middleware/auth');
 
 // Must match the secret in chatRoutes.js
-const CHAT_TOKEN_SECRET = process.env.CHAT_TOKEN_SECRET || 'tsf-chat-hmac-secret-2025';
+const CHAT_TOKEN_SECRET =
+    process.env.CHAT_TOKEN_SECRET ||
+    crypto.createHmac('sha256', JWT_SECRET).update('tsf-chat-token-secret').digest('hex');
 const generateChatToken = (phone) =>
     crypto.createHmac('sha256', CHAT_TOKEN_SECRET).update(phone).digest('hex');
 

@@ -7,7 +7,9 @@ const jwt = require('jsonwebtoken');
 const crypto = require('crypto');
 const { authMiddleware, JWT_SECRET } = require('../middleware/auth');
 
-const CHAT_TOKEN_SECRET = process.env.CHAT_TOKEN_SECRET || 'tsf-chat-hmac-secret-2025';
+const CHAT_TOKEN_SECRET =
+    process.env.CHAT_TOKEN_SECRET ||
+    crypto.createHmac('sha256', JWT_SECRET).update('tsf-chat-token-secret').digest('hex');
 
 // Generate a deterministic token tied to a specific phone number.
 // Anyone who calls check-apply-possible and receives this token proves

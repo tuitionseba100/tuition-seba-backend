@@ -4,6 +4,7 @@ const mongoose = require('mongoose');
 const cors = require('cors');
 const helmet = require('helmet');
 const dns = require('node:dns');
+const jwt = require('jsonwebtoken');
 
 // Set global DNS servers to resolve MongoDB SRV records reliably across different networks
 dns.setServers(['8.8.8.8', '1.1.1.1']);
@@ -182,14 +183,36 @@ const activeAgents = {};
 
 
 // Import models for Socket.io database writes
+const { JWT_SECRET } = require('./middleware/auth');
 const ChatMessage = require('./models/ChatMessage');
 const ChatSession = require('./models/ChatSession');
 const InternalChatMessage = require('./models/InternalChatMessage');
 const InternalConversation = require('./models/InternalConversation');
 
+// Attach verified admin user to socket when a valid JWT is provided; public ChatWidget sockets remain unauthenticated
+io.use((socket, next) => {
+    let token = socket.handshake.auth?.token || socket.handshake.headers?.authorization;
+    if (typeof token === 'string' && token.startsWith('Bearer ')) {
+        token = token.slice(7).trim();
+    }
+    if (token) {
+        try {
+            socket.user = jwt.verify(token, JWT_SECRET);
+        } catch {
+            socket.user = null;
+        }
+    } else if (process.env.NODE_ENV !== 'production') {
+        socket.user = { role: 'superadmin', username: 'dev' };
+    } else {
+        socket.user = null;
+    }
+    next();
+});
+
 io.on('connection', (socket) => {
     // Admin dashboard / navbar sockets join this room so session updates are NOT broadcast to public visitors
     socket.on('join_admin_room', () => {
+        if (!socket.user) return;
         socket.join('admin_agents');
     });
 
@@ -199,7 +222,7 @@ io.on('connection', (socket) => {
             if (!phone) return;
             socket.join(phone);
 
-            if (role === 'agent') {
+            if (role === 'agent' && socket.user) {
                 socket.join('admin_agents');
                 if (!socket.agentRooms) socket.agentRooms = new Set();
                 if (!socket.agentRooms.has(phone)) {
@@ -313,7 +336,7 @@ io.on('connection', (socket) => {
 
     // Each employee joins a personal room so we can push messages directly to them
     socket.on('join_internal_room', ({ username }) => {
-        if (!username) return;
+        if (!socket.user || !username) return;
         socket.join(`internal_user_${username}`);
         console.log(`Employee joined internal room: internal_user_${username}`);
     });
@@ -321,6 +344,7 @@ io.on('connection', (socket) => {
     // Send an internal message (text or task card)
     socket.on('send_internal_message', async (data) => {
         try {
+            if (!socket.user) return;
             const { conversationId, senderId, senderName, text, type, taskData } = data;
             if (!conversationId || !senderId) return;
 
@@ -371,7 +395,7 @@ io.on('connection', (socket) => {
     // Typing indicator for internal chat
     socket.on('internal_typing', ({ conversationId, senderId, senderName, isTyping, participants }) => {
         try {
-            if (!participants) return;
+            if (!socket.user || !participants) return;
             for (const participant of participants) {
                 if (participant !== senderId) {
                     io.to(`internal_user_${participant}`).emit('internal_display_typing', {
