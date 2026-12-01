@@ -3,6 +3,8 @@ const router = express.Router();
 const Expense = require('../models/Expense');
 const { authMiddleware } = require('../middleware/auth');
 
+const escapeRegex = (str) => String(str).replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+
 // Add Expense
 router.post('/add', authMiddleware, async (req, res) => {
     try {
@@ -44,7 +46,7 @@ router.get('/all', authMiddleware, async (req, res) => {
         }
 
         if (category) query.category = category;
-        if (salaryUser) query.salaryUser = { $regex: new RegExp(`^${salaryUser}$`, 'i') };
+        if (salaryUser) query.salaryUser = { $regex: new RegExp(`^${escapeRegex(salaryUser)}$`, 'i') };
 
         const pageNum = parseInt(page);
         const limitNum = parseInt(limit);
@@ -84,7 +86,7 @@ router.get('/salary-history/:username', authMiddleware, async (req, res) => {
 
         const history = await Expense.find({
             category: 'Salary',
-            salaryUser: { $regex: new RegExp(`^${username}$`, 'i') }
+            salaryUser: { $regex: new RegExp(`^${escapeRegex(username)}$`, 'i') }
         }).sort({ date: -1 });
 
         const totalPaid = history.reduce((sum, item) => sum + (item.amount || 0), 0);

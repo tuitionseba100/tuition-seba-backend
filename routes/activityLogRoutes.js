@@ -7,13 +7,15 @@ const { authMiddleware, superadminOnly } = require('../middleware/auth');
 // Protect all activity log routes — superadmin only
 router.use(authMiddleware, superadminOnly);
 
+const escapeRegex = (str) => String(str).replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+
 router.get('/', async (req, res) => {
     try {
         const { user, module, action, startDate, endDate, tuitionCode, page = 1, limit = 50 } = req.query;
         const filter = {};
 
         if (user) {
-            filter.user = new RegExp(user, 'i');
+            filter.user = new RegExp(escapeRegex(user), 'i');
         }
 
         if (module) {
@@ -25,7 +27,7 @@ router.get('/', async (req, res) => {
         }
 
         if (tuitionCode) {
-            filter.tuitionCode = new RegExp(tuitionCode, 'i');
+            filter.tuitionCode = new RegExp(escapeRegex(tuitionCode), 'i');
         }
 
         if (startDate || endDate) {
@@ -63,10 +65,10 @@ router.get('/summary', superadminOnly, async (req, res) => {
     try {
         const { user, module, action, startDate, endDate, tuitionCode } = req.query;
         const filter = {};
-        if (user) filter.user = new RegExp(user, 'i');
+        if (user) filter.user = new RegExp(escapeRegex(user), 'i');
         if (module) filter.module = module;
         if (action) filter.action = action;
-        if (tuitionCode) filter.tuitionCode = new RegExp(tuitionCode, 'i');
+        if (tuitionCode) filter.tuitionCode = new RegExp(escapeRegex(tuitionCode), 'i');
         if (startDate || endDate) {
             filter.timestamp = {};
             if (startDate) filter.timestamp.$gte = new Date(startDate);
@@ -101,10 +103,10 @@ router.delete('/clear', superadminOnly, async (req, res) => {
         const filter = {};
 
         if (clearAll !== 'true') {
-            if (user) filter.user = new RegExp(user, 'i');
+            if (user) filter.user = new RegExp(escapeRegex(user), 'i');
             if (module) filter.module = module;
             if (action) filter.action = action;
-            if (tuitionCode) filter.tuitionCode = new RegExp(tuitionCode, 'i');
+            if (tuitionCode) filter.tuitionCode = new RegExp(escapeRegex(tuitionCode), 'i');
             if (startDate || endDate) {
                 filter.timestamp = {};
                 if (startDate) filter.timestamp.$gte = new Date(startDate);
@@ -139,10 +141,10 @@ router.get('/export', superadminOnly, async (req, res) => {
         const filter = {};
 
         if (exportAll !== 'true') {
-            if (user) filter.user = new RegExp(user, 'i');
+            if (user) filter.user = new RegExp(escapeRegex(user), 'i');
             if (module) filter.module = module;
             if (action) filter.action = action;
-            if (tuitionCode) filter.tuitionCode = new RegExp(tuitionCode, 'i');
+            if (tuitionCode) filter.tuitionCode = new RegExp(escapeRegex(tuitionCode), 'i');
             if (startDate || endDate) {
                 filter.timestamp = {};
                 if (startDate) filter.timestamp.$gte = new Date(startDate);

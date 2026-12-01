@@ -5,6 +5,8 @@ const Phone = require('../models/Phone');
 const { authMiddleware, superadminOnly: superadminMiddleware } = require('../middleware/auth');
 const rateLimit = require('express-rate-limit');
 
+const escapeRegex = (str) => String(str).replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+
 // Complaint/suggestion submissions per IP per hour
 const submitLimiter = rateLimit({
     windowMs: 60 * 60 * 1000,
@@ -123,10 +125,11 @@ router.get('/list', authMiddleware, async (req, res) => {
         if (isSpam) filter.isSpam = isSpam === 'true';
 
         if (search) {
+            const searchRegex = new RegExp(escapeRegex(search.trim()), 'i');
             filter.$or = [
-                { phone: new RegExp(search.trim(), 'i') },
-                { name: new RegExp(search.trim(), 'i') },
-                { teacherCode: new RegExp(search.trim(), 'i') }
+                { phone: searchRegex },
+                { name: searchRegex },
+                { teacherCode: searchRegex }
             ];
         }
 

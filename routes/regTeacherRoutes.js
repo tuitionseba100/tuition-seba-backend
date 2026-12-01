@@ -103,8 +103,8 @@ function escapeRegex(str) {
 
 router.get('/public-teachers', async (req, res) => {
     try {
-        const page = parseInt(req.query.page) || 1;
-        const limit = parseInt(req.query.limit) || 50;
+        const page = Math.max(parseInt(req.query.page) || 1, 1);
+        const limit = Math.min(Math.max(parseInt(req.query.limit) || 50, 1), 100);
         const skip = (page - 1) * limit;
 
         const filter = {

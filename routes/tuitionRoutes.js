@@ -153,7 +153,7 @@ router.get('/post-data', authMiddleware, async (req, res) => {
         if (area) {
             const areaArray = area.split(',').filter(a => a.trim());
             if (areaArray.length > 0) {
-                filter.area = { $in: areaArray.map(a => new RegExp(`^${a}$`, 'i')) };
+                filter.area = { $in: areaArray.map(a => new RegExp(`^${escapeRegex(a.trim())}$`, 'i')) };
             }
         }
 

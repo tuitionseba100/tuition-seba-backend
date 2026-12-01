@@ -3,6 +3,8 @@ const router = express.Router();
 const Location = require('../models/Location');
 const { authMiddleware } = require('../middleware/auth');
 
+const escapeRegex = (str) => String(str).replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+
 // 1. Get statistics overview
 router.get('/stats', authMiddleware, async (req, res) => {
     try {
@@ -235,7 +237,7 @@ router.get('/search', async (req, res) => {
             return res.json({ success: true, results: [] });
         }
 
-        const regex = new RegExp(q.trim(), 'i');
+        const regex = new RegExp(escapeRegex(q.trim()), 'i');
         const results = await Location.find({
             $or: [
                 { areas: regex },
