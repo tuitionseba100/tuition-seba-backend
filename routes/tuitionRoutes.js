@@ -319,6 +319,33 @@ function escapeRegex(str) {
     return str.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
 }
 
+function buildClassFilterCondition(classCategory) {
+    if (!classCategory || classCategory === 'All') return null;
+    switch (classCategory) {
+        case 'play_kg':
+            return { class: /play|nurs[euai]*ry|nuersar[yi]|nursar[yi]|kg|prep|pre-?\s*school|pre-?\s*primary|pre-?\s*one|shish?u|প্লে/i };
+        case '1_5':
+            return {
+                $and: [
+                    { $or: [{ class: /(?:^|[^0-9])([1-5])(?:$|[^0-9])/i }, { class: /\b(one|two|three|four|five)\b/i }] },
+                    { $nor: [{ class: /\b(?:1st|2nd)\s*year/i }, { class: /\b[45]\s*years?\b/i }] }
+                ]
+            };
+        case '6_8':
+            return { $or: [{ class: /(?:^|[^0-9])([6-8])(?:$|[^0-9])/i }, { class: /\b(six|seven|eight)\b/i }] };
+        case '9_10_ssc':
+            return { $or: [{ class: /(?:^|[^0-9])(9|10)(?:$|[^0-9])/i }, { class: /\b(ssc|new\s*10|old\s*10|nine|ten|dhakil|dakhil)\b/i }] };
+        case 'inter_hsc':
+            return { class: /\b(inter|intermediate|intter|hsc|1st\s*year|2nd\s*year|first\s*year|second\s*year|11|12|alim)\b/i };
+        case 'o_a_level':
+            return { class: /\b(o-?\s*level|a-?\s*level|igcse)\b/i };
+        case 'admission_higher':
+            return { class: /admis+ion|addmission|admisssion|honours|honors|versity|university|medical|engineering|bba|mba|bcs|polytechnic|viva|ielts/i };
+        default:
+            return null;
+    }
+}
+
 router.get('/getTableData', authMiddleware, async (req, res) => {
     const page = parseInt(req.query.page) || 1;
     const limit = 50;
@@ -344,7 +371,8 @@ router.get('/getTableData', authMiddleware, async (req, res) => {
         isProposal,
         needsUpdateToday,
         pendingPaymentCreation,
-        guardianFollowUpToday
+        guardianFollowUpToday,
+        classCategory
     } = req.query;
 
     const filter = { isSoftDelete: false };
@@ -439,6 +467,11 @@ router.get('/getTableData', authMiddleware, async (req, res) => {
 
     if (area && area.trim()) {
         filter.area = new RegExp(escapeRegex(area.trim()), 'i');
+    }
+
+    const classCond = buildClassFilterCondition(classCategory);
+    if (classCond) {
+        andConditions.push(classCond);
     }
 
     if (andConditions.length > 0) {
@@ -802,7 +835,8 @@ router.get('/summary', authMiddleware, async (req, res) => {
         isProposal,
         needsUpdateToday,
         pendingPaymentCreation,
-        guardianFollowUpToday
+        guardianFollowUpToday,
+        classCategory
     } = req.query;
 
     const filter = { isSoftDelete: { $ne: true } };
@@ -897,6 +931,11 @@ router.get('/summary', authMiddleware, async (req, res) => {
 
     if (area && area.trim()) {
         filter.area = new RegExp(escapeRegex(area.trim()), 'i');
+    }
+
+    const classCond = buildClassFilterCondition(classCategory);
+    if (classCond) {
+        andConditions.push(classCond);
     }
 
     if (andConditions.length > 0) {
