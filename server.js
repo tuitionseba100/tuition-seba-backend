@@ -273,11 +273,17 @@ io.on('connection', (socket) => {
                     { phone },
                     updateFields,
                     { upsert: true, new: true, setDefaultsOnInsert: true }
-                ).lean()
+                ).lean(),
+                ...(sender === 'agent'
+                    ? [ChatMessage.updateMany({ phone, sender: 'member', isRead: false }, { isRead: true })]
+                    : [])
             ]);
 
             // Broadcast to the room
             io.to(phone).emit('receive_message', savedMessage.toObject());
+            if (sender === 'agent') {
+                io.to(phone).emit('messages_read', { phone });
+            }
 
             // Notify only connected admin/agent sockets (not public ChatWidget visitors)
             io.to('admin_agents').emit('session_updated', updatedSession);

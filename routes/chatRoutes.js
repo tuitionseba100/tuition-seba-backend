@@ -163,6 +163,7 @@ router.post('/read/:phone', authMiddleware, async (req, res) => {
         const io = req.app.get('socketio');
         if (io) {
             io.to('admin_agents').emit('session_updated', updatedSession);
+            io.to(req.params.phone).emit('messages_read', { phone: req.params.phone });
         }
         
         res.json({ success: true });
