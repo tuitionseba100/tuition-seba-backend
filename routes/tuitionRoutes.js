@@ -148,7 +148,7 @@ router.get('/byCode/:tuitionCode', authMiddleware, async (req, res) => {
 
 router.get('/post-data', authMiddleware, async (req, res) => {
     try {
-        const { count, division, district, thana, pourosova_union_ward, area, status, startCode, endCode, specificCodes } = req.query;
+        const { count, division, district, thana, pourosova_union_ward, classCategory, area, status, startCode, endCode, specificCodes } = req.query;
         const filter = { isPublish: true, isSoftDelete: false };
 
         const expandCityAliases = (val) => {
@@ -203,6 +203,11 @@ router.get('/post-data', authMiddleware, async (req, res) => {
                     { area: new RegExp(escapeRegex(unitTrimmed), 'i') }
                 ]
             });
+        }
+
+        const classCond = buildClassFilterCondition(classCategory);
+        if (classCond) {
+            andConditions.push(classCond);
         }
 
         if (andConditions.length > 0) {
