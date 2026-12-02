@@ -22,6 +22,10 @@ const guardianApplySchema = new mongoose.Schema({
     appliedAt: { type: Date, default: Date.now }
 });
 
+guardianApplySchema.index({ status: 1 });
+guardianApplySchema.index({ phone: 1 });
+guardianApplySchema.index({ nextUpdateDate: 1 });
+guardianApplySchema.index({ appliedAt: -1 });
 
 const GuardianApply = mongoose.model('GuardianApply', guardianApplySchema);
 module.exports = GuardianApply;
