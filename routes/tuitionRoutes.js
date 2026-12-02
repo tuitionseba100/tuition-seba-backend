@@ -148,8 +148,66 @@ router.get('/byCode/:tuitionCode', authMiddleware, async (req, res) => {
 
 router.get('/post-data', authMiddleware, async (req, res) => {
     try {
-        const { count, area, status, startCode, endCode, specificCodes } = req.query;
+        const { count, division, district, thana, pourosova_union_ward, area, status, startCode, endCode, specificCodes } = req.query;
         const filter = { isPublish: true, isSoftDelete: false };
+
+        const expandCityAliases = (val) => {
+            const trimmed = String(val || '').trim();
+            if (!trimmed) return [];
+            const lower = trimmed.toLowerCase();
+            if (lower === 'chattogram' || lower === 'chittagong') {
+                return ['Chattogram', 'Chittagong'];
+            }
+            return [trimmed];
+        };
+
+        const andConditions = [];
+
+        if (division && division.trim() && division.trim().toLowerCase() !== 'all') {
+            const divVariants = expandCityAliases(division);
+            const divOr = [];
+            divVariants.forEach(v => {
+                const divRegex = new RegExp('^' + escapeRegex(v) + '$', 'i');
+                divOr.push({ division: divRegex }, { city: divRegex });
+            });
+            andConditions.push({ $or: divOr });
+        }
+
+        if (district && district.trim() && district.trim().toLowerCase() !== 'all') {
+            const distVariants = expandCityAliases(district);
+            const distOr = [];
+            distVariants.forEach(v => {
+                const distRegex = new RegExp('^' + escapeRegex(v) + '$', 'i');
+                distOr.push({ district: distRegex }, { city: distRegex });
+            });
+            andConditions.push({ $or: distOr });
+        }
+
+        if (thana && thana.trim() && thana.trim().toLowerCase() !== 'all') {
+            const thanaTrimmed = thana.trim();
+            const thanaRegex = new RegExp('^' + escapeRegex(thanaTrimmed) + '$', 'i');
+            andConditions.push({
+                $or: [
+                    { thana: thanaRegex },
+                    { area: new RegExp(escapeRegex(thanaTrimmed), 'i') }
+                ]
+            });
+        }
+
+        if (pourosova_union_ward && pourosova_union_ward.trim() && pourosova_union_ward.trim().toLowerCase() !== 'all') {
+            const unitTrimmed = pourosova_union_ward.trim();
+            const unitRegex = new RegExp('^' + escapeRegex(unitTrimmed) + '$', 'i');
+            andConditions.push({
+                $or: [
+                    { pourosova_union_ward: unitRegex },
+                    { area: new RegExp(escapeRegex(unitTrimmed), 'i') }
+                ]
+            });
+        }
+
+        if (andConditions.length > 0) {
+            filter.$and = andConditions;
+        }
 
         if (area) {
             const areaArray = area.split(',').filter(a => a.trim());
