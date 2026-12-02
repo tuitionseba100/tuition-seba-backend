@@ -27,6 +27,7 @@ const ALLOWED_ORIGINS = [
     'https://tuitionsebaforum.com',
     'https://www.tuitionsebaforum.com',
     'https://forum.tuitionseba.com',
+    'https://tuition-seba-frontend.tuitionsebaforum.workers.dev',
     // add other trusted origins here
 ];
 if (process.env.NODE_ENV !== 'production') {
