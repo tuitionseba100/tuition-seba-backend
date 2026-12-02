@@ -341,6 +341,19 @@ function buildClassFilterCondition(classCategory) {
             return { class: /\b(o-?\s*level|a-?\s*level|igcse)\b/i };
         case 'admission_higher':
             return { class: /admis+ion|addmission|admisssion|honours|honors|versity|university|medical|engineering|bba|mba|bcs|polytechnic|viva|ielts/i };
+        case 'others':
+            return {
+                class: { $exists: true, $ne: '' },
+                $nor: [
+                    buildClassFilterCondition('play_kg'),
+                    buildClassFilterCondition('1_5'),
+                    buildClassFilterCondition('6_8'),
+                    buildClassFilterCondition('9_10_ssc'),
+                    buildClassFilterCondition('inter_hsc'),
+                    buildClassFilterCondition('o_a_level'),
+                    buildClassFilterCondition('admission_higher')
+                ]
+            };
         default:
             return null;
     }
