@@ -548,18 +548,51 @@ router.get('/admin/transactions', authMiddleware, async (req, res) => {
             ];
         }
 
-        const total = await BkashTransaction.countDocuments(filter);
-        const transactions = await BkashTransaction.find(filter)
-            .sort({ createdAt: -1 })
-            .skip((page - 1) * limit)
-            .limit(limit)
-            .lean();
+        const [total, transactions, summaryAgg] = await Promise.all([
+            BkashTransaction.countDocuments(filter),
+            BkashTransaction.find(filter)
+                .sort({ createdAt: -1 })
+                .skip((page - 1) * limit)
+                .limit(limit)
+                .lean(),
+            BkashTransaction.aggregate([
+                { $match: filter },
+                {
+                    $group: {
+                        _id: null,
+                        completedCount: { $sum: { $cond: [{ $eq: ['$status', 'Completed'] }, 1, 0] } },
+                        initiatedCount: { $sum: { $cond: [{ $eq: ['$status', 'Initiated'] }, 1, 0] } },
+                        failedCount: { $sum: { $cond: [{ $eq: ['$status', 'Failed'] }, 1, 0] } },
+                        cancelledCount: { $sum: { $cond: [{ $eq: ['$status', 'Cancelled'] }, 1, 0] } },
+                        totalCompletedAmount: {
+                            $sum: {
+                                $cond: [
+                                    { $eq: ['$status', 'Completed'] },
+                                    { $toDouble: { $ifNull: ['$amount', 0] } },
+                                    0
+                                ]
+                            }
+                        }
+                    }
+                }
+            ])
+        ]);
+
+        const agg = summaryAgg[0] || {};
 
         res.json({
             data: transactions,
             currentPage: page,
             totalPages: Math.ceil(total / limit),
-            totalRecords: total
+            totalRecords: total,
+            summary: {
+                total,
+                completedCount: agg.completedCount || 0,
+                initiatedCount: agg.initiatedCount || 0,
+                failedCount: agg.failedCount || 0,
+                cancelledCount: agg.cancelledCount || 0,
+                totalCompletedAmount: agg.totalCompletedAmount || 0
+            }
         });
     } catch (err) {
         console.error('Admin get bKash transactions error:', err);
