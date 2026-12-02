@@ -133,31 +133,46 @@ router.get('/summary', authMiddleware, async (req, res) => {
     }
 
     try {
-        const records = await GuardianApply.find(filter).lean();
-        const counts = {
-            pending: 0,
-            no_response: 0,
-            meeting_scheduled: 0,
-            confirmed: 0,
-            not_interested: 0
+        const includeData = req.query.includeData === 'true' && req.user?.role === 'superadmin';
+
+        const aggPromise = GuardianApply.aggregate([
+            { $match: filter },
+            {
+                $group: {
+                    _id: null,
+                    total: { $sum: 1 },
+                    pending: { $sum: { $cond: [{ $eq: [{ $toLower: { $ifNull: ['$status', ''] } }, 'pending'] }, 1, 0] } },
+                    no_response: { $sum: { $cond: [{ $eq: [{ $toLower: { $ifNull: ['$status', ''] } }, 'called (no response)'] }, 1, 0] } },
+                    meeting_scheduled: { $sum: { $cond: [{ $eq: [{ $toLower: { $ifNull: ['$status', ''] } }, 'meeting scheduled'] }, 1, 0] } },
+                    confirmed: { $sum: { $cond: [{ $eq: [{ $toLower: { $ifNull: ['$status', ''] } }, 'confirmed'] }, 1, 0] } },
+                    not_interested: { $sum: { $cond: [{ $eq: [{ $toLower: { $ifNull: ['$status', ''] } }, 'not interested'] }, 1, 0] } }
+                }
+            }
+        ]);
+
+        const dataPromise = includeData
+            ? GuardianApply.find(filter)
+                .select('name status appliedAt nextUpdateDate phone address teacherCode studentClass teacherGender characteristics comment referPersonPhone referStatus referComment createdBy updatedBy')
+                .lean()
+            : Promise.resolve(null);
+
+        const [aggResult, records] = await Promise.all([aggPromise, dataPromise]);
+        const agg = aggResult[0] || {};
+
+        const response = {
+            pending: agg.pending || 0,
+            no_response: agg.no_response || 0,
+            meeting_scheduled: agg.meeting_scheduled || 0,
+            confirmed: agg.confirmed || 0,
+            not_interested: agg.not_interested || 0,
+            total: agg.total || 0
         };
 
-        records.forEach(tuition => {
-            const stat = tuition.status?.toLowerCase();
+        if (records !== null) {
+            response.data = records;
+        }
 
-            if (stat === 'pending') counts.pending++;
-            else if (stat === 'called (no response)') counts.no_response++;
-            else if (stat === 'meeting scheduled') counts.meeting_scheduled++;
-            else if (stat === 'confirmed') counts.confirmed++;
-            else if (stat === 'not interested') counts.not_interested++;
-        });
-
-        res.json({
-            ...counts,
-            total: records.length,
-            data: records
-        });
-
+        res.json(response);
     } catch (err) {
         res.status(500).json({ message: err.message });
     }
