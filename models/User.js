@@ -9,7 +9,8 @@ const userSchema = new mongoose.Schema({
     permissions: { type: [String], default: [] },
     isLocked: { type: Boolean, default: false },
     autoLock: { type: Boolean, default: false },
-    perHourTk: { type: Number, default: 0 }
+    perHourTk: { type: Number, default: 0 },
+    fcmTokens: { type: [String], default: [] }
 }, { timestamps: true });
 
 const User = mongoose.model('User', userSchema);

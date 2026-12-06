@@ -108,6 +108,8 @@ const internalChatRoutes = require('./routes/internalChatRoutes');
 const uploadRoutes = require('./routes/uploadRoutes');
 const locationRoutes = require('./routes/locationRoutes');
 const bkashRoutes = require('./routes/bkashRoutes');
+const pushRoutes = require('./routes/pushRoutes');
+const { sendPushToUsers } = require('./utils/pushNotification');
 
 const tuitionProcessRoutes = require('./routes/tuitionProcessRoutes');
 
@@ -138,6 +140,7 @@ app.use('/api/internal-chat', internalChatRoutes);
 app.use('/api/upload', uploadRoutes);
 app.use('/api/locations', locationRoutes);
 app.use('/api/bkash', bkashRoutes);
+app.use('/api/push', pushRoutes);
 
 
 app.get('/', (req, res) => {
@@ -392,6 +395,29 @@ io.on('connection', (socket) => {
                 for (const participant of conversation.participants) {
                     io.to(`internal_user_${participant}`).emit('receive_internal_message', newMsg);
                     io.to(`internal_user_${participant}`).emit('internal_conversation_updated', conversation);
+                }
+
+                // Send FCM web push notification to other participants
+                const recipients = conversation.participants.filter((p) => p !== senderId);
+                if (recipients.length > 0) {
+                    const pushTitle = conversation.type === 'group' && conversation.name
+                        ? `${conversation.name} — ${senderName}`
+                        : (senderName || 'Team Chat');
+                    const pushBody = isTask
+                        ? `📋 New task: ${taskData.title}`
+                        : text;
+                    sendPushToUsers(recipients, {
+                        title: pushTitle,
+                        body: pushBody,
+                        data: {
+                            type: 'internal_chat',
+                            conversationId: String(conversationId),
+                            senderId: String(senderId),
+                            url: '/admin/internal-chat',
+                        },
+                    }).catch((pushErr) => {
+                        console.error('Internal chat push error:', pushErr);
+                    });
                 }
             }
         } catch (err) {
