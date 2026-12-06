@@ -23,6 +23,50 @@ const normalizePhone = (num) => {
     if (digits.startsWith('880')) digits = digits.slice(3);
     while (digits.startsWith('0')) digits = digits.slice(1);
     return digits;
+}
+
+/**
+ * Looks up isSpam / isBestGuardian flags for a phone number using an indexed
+ * $in query on common normalized formats first, falling back to a flexible
+ * digit-matching regex only if needed — avoiding loading the entire Phone collection.
+ */
+async function resolvePhoneFlags(phone) {
+    const normalizedInputPhone = normalizePhone(phone);
+    if (!normalizedInputPhone) {
+        return { isSpam: false, isBestGuardian: false };
+    }
+
+    const candidates = [
+        normalizedInputPhone,
+        `0${normalizedInputPhone}`,
+        `880${normalizedInputPhone}`,
+        `+880${normalizedInputPhone}`,
+        String(phone).trim(),
+    ];
+
+    let matches = await Phone.find(
+        { isActive: true, phone: { $in: candidates } },
+        'phone isSpam isBestGuardian'
+    ).lean();
+
+    if (matches.length === 0) {
+        const digitPattern = normalizedInputPhone.split('').map(escapeRegex).join('\\D*');
+        matches = await Phone.find(
+            { isActive: true, phone: { $regex: new RegExp(`(?:^|\\D)${digitPattern}\\D*$`) } },
+            'phone isSpam isBestGuardian'
+        ).lean();
+    }
+
+    for (const entry of matches) {
+        if (normalizePhone(entry.phone) === normalizedInputPhone) {
+            return {
+                isSpam: Boolean(entry.isSpam),
+                isBestGuardian: !entry.isSpam && Boolean(entry.isBestGuardian),
+            };
+        }
+    }
+
+    return { isSpam: false, isBestGuardian: false };
 };
 
 function normalizePhoneForSave(phone) {
@@ -42,6 +86,50 @@ function normalizePhoneForSave(phone) {
     }
 
     return digits;
+}
+
+/**
+ * Looks up isSpam / isBestGuardian flags for a phone number using an indexed
+ * $in query on common normalized formats first, falling back to a flexible
+ * digit-matching regex only if needed — avoiding loading the entire Phone collection.
+ */
+async function resolvePhoneFlags(phone) {
+    const normalizedInputPhone = normalizePhone(phone);
+    if (!normalizedInputPhone) {
+        return { isSpam: false, isBestGuardian: false };
+    }
+
+    const candidates = [
+        normalizedInputPhone,
+        `0${normalizedInputPhone}`,
+        `880${normalizedInputPhone}`,
+        `+880${normalizedInputPhone}`,
+        String(phone).trim(),
+    ];
+
+    let matches = await Phone.find(
+        { isActive: true, phone: { $in: candidates } },
+        'phone isSpam isBestGuardian'
+    ).lean();
+
+    if (matches.length === 0) {
+        const digitPattern = normalizedInputPhone.split('').map(escapeRegex).join('\\D*');
+        matches = await Phone.find(
+            { isActive: true, phone: { $regex: new RegExp(`(?:^|\\D)${digitPattern}\\D*$`) } },
+            'phone isSpam isBestGuardian'
+        ).lean();
+    }
+
+    for (const entry of matches) {
+        if (normalizePhone(entry.phone) === normalizedInputPhone) {
+            return {
+                isSpam: Boolean(entry.isSpam),
+                isBestGuardian: !entry.isSpam && Boolean(entry.isBestGuardian),
+            };
+        }
+    }
+
+    return { isSpam: false, isBestGuardian: false };
 }
 
 router.get('/today-followups', authMiddleware, async (req, res) => {
@@ -197,26 +285,10 @@ router.post('/add', submitLimiter, async (req, res) => {
     } = req.body;
 
     try {
-        const normalizedInputPhone = normalizePhone(phone);
-        const phoneList = await Phone.find({ isActive: true });
-
-        let isSpam = false;
-        let isBestGuardian = false;
-
-        for (const entry of phoneList) {
-            const normalizedDbPhone = normalizePhone(entry.phone);
-
-            if (normalizedDbPhone === normalizedInputPhone) {
-                if (entry.isSpam) {
-                    isSpam = true;
-                } else if (entry.isBestGuardian) {
-                    isBestGuardian = true;
-                }
-                break;
-            }
-        }
-
-        const normalizedInputPhoneForSave = normalizePhoneForSave(phone);
+        const [{ isSpam, isBestGuardian }, normalizedInputPhoneForSave] = await Promise.all([
+            resolvePhoneFlags(phone),
+            Promise.resolve(normalizePhoneForSave(phone)),
+        ]);
 
         const newData = new GuardianApply({
             name,
@@ -251,24 +323,7 @@ router.put('/edit/:id', authMiddleware, async (req, res) => {
         let updatePayload = { ...req.body };
 
         if (req.body.phone) {
-            const normalizedInputPhone = normalizePhone(req.body.phone);
-            const phoneList = await Phone.find({ isActive: true });
-
-            let isSpam = false;
-            let isBestGuardian = false;
-
-            for (const entry of phoneList) {
-                const normalizedDbPhone = normalizePhone(entry.phone);
-
-                if (normalizedDbPhone === normalizedInputPhone) {
-                    if (entry.isSpam) {
-                        isSpam = true;
-                    } else if (entry.isBestGuardian) {
-                        isBestGuardian = true;
-                    }
-                    break;
-                }
-            }
+            const { isSpam, isBestGuardian } = await resolvePhoneFlags(req.body.phone);
 
             updatePayload.isSpam = isSpam;
             updatePayload.isBestGuardian = isBestGuardian;
