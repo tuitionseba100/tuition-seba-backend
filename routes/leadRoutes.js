@@ -134,6 +134,7 @@ router.post('/add', authMiddleware, async (req, res) => {
     try {
         const newLead = new Lead({
             ...req.body,
+            status: req.body.status || 'pending',
             followUpDate: req.body.followUpDate ? new Date(req.body.followUpDate) : null
         });
 

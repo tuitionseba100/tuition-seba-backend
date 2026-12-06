@@ -190,6 +190,7 @@ router.post('/add', submitLimiter, async (req, res) => {
         teacherGender,
         characteristics,
         comment,
+        status,
         nextUpdateDate,
         referPersonPhone,
         referComment
@@ -228,7 +229,7 @@ router.post('/add', submitLimiter, async (req, res) => {
             teacherGender,
             characteristics,
             comment,
-            status: "pending",
+            status: status || "pending",
             isSpam,
             isBestGuardian,
             nextUpdateDate,
