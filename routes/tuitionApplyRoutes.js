@@ -1339,5 +1339,20 @@ router.get('/get-auto-comment/:tuitionId', async (req, res) => {
 });
 
 
+router.get('/:id', authMiddleware, async (req, res) => {
+    try {
+        if (!mongoose.Types.ObjectId.isValid(req.params.id)) {
+            return res.status(400).json({ message: 'Invalid application ID' });
+        }
+        const apply = await TuitionApply.findById(req.params.id).lean();
+        if (!apply) {
+            return res.status(404).json({ message: 'Tuition application record not found' });
+        }
+        res.json(apply);
+    } catch (err) {
+        res.status(500).json({ message: err.message });
+    }
+});
+
 module.exports = router;
 
