@@ -184,6 +184,39 @@ app.set('socketio', io);
 
 // Keep track of active agents joined in each member's room
 const activeAgents = {};
+const activeAgentViewers = {}; // { [phone]: Map<socketId, agentName> }
+
+const getUniqueViewers = (phone) => {
+    const map = activeAgentViewers[phone];
+    return map ? Array.from(new Set(map.values())) : [];
+};
+
+const getViewersSnapshot = () => {
+    const snapshot = {};
+    for (const phone of Object.keys(activeAgentViewers)) {
+        const viewers = getUniqueViewers(phone);
+        if (viewers.length > 0) snapshot[phone] = viewers;
+    }
+    return snapshot;
+};
+
+const emitRoomViewers = (phone) => {
+    io.to('admin_agents').emit('agent_viewing_updated', {
+        phone,
+        viewers: getUniqueViewers(phone),
+    });
+};
+
+const activeMembers = {}; // { [phone]: Set<socketId> }
+
+const getActiveMembersSnapshot = () => Object.keys(activeMembers);
+
+const emitMemberStatus = (phone) => {
+    io.to('admin_agents').emit('member_status_updated', {
+        phone,
+        online: Boolean(activeMembers[phone] && activeMembers[phone].size > 0),
+    });
+};
 
 
 // Import models for Socket.io database writes
@@ -218,6 +251,8 @@ io.on('connection', (socket) => {
     socket.on('join_admin_room', () => {
         if (!socket.user) return;
         socket.join('admin_agents');
+        socket.emit('agent_viewing_snapshot', getViewersSnapshot());
+        socket.emit('active_members_snapshot', getActiveMembersSnapshot());
     });
 
     // Join room for a specific member
@@ -233,7 +268,16 @@ io.on('connection', (socket) => {
                     socket.agentRooms.add(phone);
                     activeAgents[phone] = (activeAgents[phone] || 0) + 1;
                 }
+                if (!activeAgentViewers[phone]) activeAgentViewers[phone] = new Map();
+                activeAgentViewers[phone].set(socket.id, name || socket.user.username || 'Agent');
                 io.to(phone).emit('agent_status', { agentOnline: true });
+                emitRoomViewers(phone);
+            } else if (role === 'member') {
+                if (!socket.memberRooms) socket.memberRooms = new Set();
+                socket.memberRooms.add(phone);
+                if (!activeMembers[phone]) activeMembers[phone] = new Set();
+                activeMembers[phone].add(socket.id);
+                emitMemberStatus(phone);
             }
         } catch (err) {
             console.error('Socket join_room error:', err);
@@ -301,6 +345,13 @@ io.on('connection', (socket) => {
     socket.on('typing', ({ phone, isTyping, role }) => {
         try {
             socket.to(phone).emit('display_typing', { isTyping, role });
+            if (role === 'agent' && socket.user && phone) {
+                io.to('admin_agents').emit('agent_typing_in_session', {
+                    phone,
+                    agentName: socket.user.username || 'Agent',
+                    isTyping: Boolean(isTyping),
+                });
+            }
         } catch (err) {
             console.error('Socket typing error:', err);
         }
@@ -312,12 +363,28 @@ io.on('connection', (socket) => {
             socket.leave(phone);
             if (role === 'agent') {
                 if (socket.agentRooms) socket.agentRooms.delete(phone);
+                if (activeAgentViewers[phone]) {
+                    activeAgentViewers[phone].delete(socket.id);
+                    if (activeAgentViewers[phone].size === 0) {
+                        delete activeAgentViewers[phone];
+                    }
+                    emitRoomViewers(phone);
+                }
                 if (activeAgents[phone]) {
                     activeAgents[phone]--;
                     if (activeAgents[phone] <= 0) {
                         delete activeAgents[phone];
                         io.to(phone).emit('agent_status', { agentOnline: false });
                     }
+                }
+            } else if (role === 'member') {
+                if (socket.memberRooms) socket.memberRooms.delete(phone);
+                if (activeMembers[phone]) {
+                    activeMembers[phone].delete(socket.id);
+                    if (activeMembers[phone].size === 0) {
+                        delete activeMembers[phone];
+                    }
+                    emitMemberStatus(phone);
                 }
             }
             console.log(`User left room: ${phone}`);
@@ -329,6 +396,13 @@ io.on('connection', (socket) => {
     socket.on('disconnect', () => {
         if (socket.agentRooms && socket.agentRooms.size > 0) {
             for (const phone of socket.agentRooms) {
+                if (activeAgentViewers[phone]) {
+                    activeAgentViewers[phone].delete(socket.id);
+                    if (activeAgentViewers[phone].size === 0) {
+                        delete activeAgentViewers[phone];
+                    }
+                    emitRoomViewers(phone);
+                }
                 if (activeAgents[phone]) {
                     activeAgents[phone]--;
                     if (activeAgents[phone] <= 0) {
@@ -338,6 +412,18 @@ io.on('connection', (socket) => {
                 }
             }
             socket.agentRooms.clear();
+        }
+        if (socket.memberRooms && socket.memberRooms.size > 0) {
+            for (const phone of socket.memberRooms) {
+                if (activeMembers[phone]) {
+                    activeMembers[phone].delete(socket.id);
+                    if (activeMembers[phone].size === 0) {
+                        delete activeMembers[phone];
+                    }
+                    emitMemberStatus(phone);
+                }
+            }
+            socket.memberRooms.clear();
         }
         console.log(`User disconnected: ${socket.id}`);
     });
