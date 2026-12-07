@@ -109,7 +109,7 @@ const uploadRoutes = require('./routes/uploadRoutes');
 const locationRoutes = require('./routes/locationRoutes');
 const bkashRoutes = require('./routes/bkashRoutes');
 const pushRoutes = require('./routes/pushRoutes');
-const { sendPushToUsers } = require('./utils/pushNotification');
+const { sendPushToUsers, sendPushToChatAgents } = require('./utils/pushNotification');
 
 const tuitionProcessRoutes = require('./routes/tuitionProcessRoutes');
 
@@ -334,6 +334,26 @@ io.on('connection', (socket) => {
 
             // Notify only connected admin/agent sockets (not public ChatWidget visitors)
             io.to('admin_agents').emit('session_updated', updatedSession);
+
+            // Send FCM push to agents with 'chat' permission (skipping agents currently viewing this chat)
+            if (sender === 'member') {
+                const activeViewers = getUniqueViewers(phone);
+                const titleLabel = senderName
+                    ? `${senderName}${premiumCode ? ` (${premiumCode})` : ''}`
+                    : (premiumCode || phone);
+                sendPushToChatAgents({
+                    excludeUsernames: activeViewers,
+                    title: `Live Chat — ${titleLabel}`,
+                    body: text,
+                    data: {
+                        type: 'live_chat',
+                        phone: String(phone),
+                        url: '/admin/chat',
+                    },
+                }).catch((pushErr) => {
+                    console.error('Live chat push error:', pushErr);
+                });
+            }
 
 
         } catch (err) {
