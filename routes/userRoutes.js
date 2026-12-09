@@ -4,7 +4,10 @@ const LoginHistory = require('../models/LoginHistory');
 const bcrypt = require('bcryptjs');
 const router = express.Router();
 const rateLimit = require('express-rate-limit');
-const { authMiddleware, superadminOnly, signToken } = require('../middleware/auth');
+const { authMiddleware, superadminOnly, signToken, isNightLockActive, getSecondsUntilMidnightBDT } = require('../middleware/auth');
+
+const MAX_FAILED_ATTEMPTS = 7;
+const ACCOUNT_LOCK_MS = 15 * 60 * 1000;
 
 // Max 10 login attempts per IP per 15 minutes
 const loginLimiter = rateLimit({
@@ -26,8 +29,8 @@ router.get('/users', authMiddleware, async (req, res) => {
     }
 });
 
-// Register user
-router.post('/register', authMiddleware, async (req, res) => {
+// Register user (Superadmin only)
+router.post('/register', authMiddleware, superadminOnly, async (req, res) => {
     const { username, password, role, name, permissions, autoLock, perHourTk } = req.body;
 
     try {
@@ -49,12 +52,30 @@ router.post('/register', authMiddleware, async (req, res) => {
 });
 
 router.post('/login', loginLimiter, async (req, res) => {
-    const { username, password } = req.body;
+    const { username, password } = req.body || {};
+
+    if (
+        typeof username !== 'string' ||
+        typeof password !== 'string' ||
+        !username.trim() ||
+        !password ||
+        username.length > 100 ||
+        password.length > 200
+    ) {
+        return res.status(400).json({ message: 'Valid username and password are required' });
+    }
 
     try {
-        const user = await User.findOne({ username });
+        const user = await User.findOne({ username: username.trim() });
         if (!user) {
             return res.status(400).json({ message: 'Invalid credentials' });
+        }
+
+        if (user.lockUntil && user.lockUntil > new Date()) {
+            const minutesLeft = Math.ceil((user.lockUntil - Date.now()) / 60000);
+            return res.status(429).json({
+                message: `Too many failed login attempts. Account temporarily locked for ${minutesLeft} minute(s).`
+            });
         }
 
         // Check password — supports both bcrypt hashes and legacy plain-text passwords.
@@ -71,12 +92,28 @@ router.post('/login', loginLimiter, async (req, res) => {
             if (passwordValid) {
                 // Auto-migrate: rehash and save so future logins use bcrypt
                 user.password = await bcrypt.hash(password, 12);
+                user.failedLoginAttempts = 0;
+                user.lockUntil = null;
                 await user.save();
             }
         }
 
         if (!passwordValid) {
+            const attempts = (user.failedLoginAttempts || 0) + 1;
+            const updateFields = { failedLoginAttempts: attempts };
+            if (attempts >= MAX_FAILED_ATTEMPTS) {
+                updateFields.lockUntil = new Date(Date.now() + ACCOUNT_LOCK_MS);
+                updateFields.failedLoginAttempts = 0;
+            }
+            await User.updateOne({ _id: user._id }, { $set: updateFields });
             return res.status(400).json({ message: 'Invalid credentials' });
+        }
+
+        if (user.failedLoginAttempts || user.lockUntil) {
+            await User.updateOne(
+                { _id: user._id },
+                { $set: { failedLoginAttempts: 0, lockUntil: null } }
+            );
         }
 
         if (user.isLocked) {
@@ -84,23 +121,19 @@ router.post('/login', loginLimiter, async (req, res) => {
         }
 
         // Night Lock Logic (Only for standard admins)
-        if (user.autoLock && user.role !== 'superadmin') {
-            const bdHour = parseInt(new Intl.DateTimeFormat('en-GB', {
-                timeZone: 'Asia/Dhaka',
-                hour: 'numeric',
-                hour12: false
-            }).format(new Date()));
-
-            if (bdHour >= 0 && bdHour < 7) {
-                return res.status(403).json({
-                    message: 'Night Lock Active: Access restricted between 12:00 AM and 07:00 AM (Bangladesh Time).'
-                });
-            }
+        if (isNightLockActive(user)) {
+            return res.status(403).json({
+                message: 'Night Lock Active: Access restricted between 12:00 AM and 07:00 AM (Bangladesh Time).'
+            });
         }
 
+        const tokenExpiry = user.role !== 'superadmin'
+            ? getSecondsUntilMidnightBDT()
+            : '2d';
+
         const token = signToken(
-            { userId: user._id, role: user.role },
-            '12h'
+            { userId: user._id, role: user.role, tokenVersion: user.tokenVersion ?? 0 },
+            tokenExpiry
         );
 
         // Record login history
@@ -143,8 +176,8 @@ router.put('/approve/:id', authMiddleware, async (req, res) => {
     }
 });
 
-// Edit user details (does not touch password)
-router.put('/edit/:id', authMiddleware, async (req, res) => {
+// Edit user details (does not touch password, Superadmin only)
+router.put('/edit/:id', authMiddleware, superadminOnly, async (req, res) => {
     const { role, name, permissions, autoLock, perHourTk } = req.body;
 
     try {
@@ -153,11 +186,19 @@ router.put('/edit/:id', authMiddleware, async (req, res) => {
             return res.status(404).json({ message: 'User not found' });
         }
 
+        const securityChanged =
+            (role && role !== user.role) ||
+            permissions !== undefined ||
+            (autoLock !== undefined && autoLock !== user.autoLock);
+
         if (role) user.role = role;
         if (name) user.name = name;
         if (permissions !== undefined) user.permissions = permissions;
         if (autoLock !== undefined) user.autoLock = autoLock;
         if (perHourTk !== undefined) user.perHourTk = Number(perHourTk);
+        if (securityChanged) {
+            user.tokenVersion = (user.tokenVersion ?? 0) + 1;
+        }
 
         await user.save();
 
@@ -167,8 +208,12 @@ router.put('/edit/:id', authMiddleware, async (req, res) => {
     }
 });
 
-// Change user password
+// Change user password (Superadmin or the user themselves)
 router.put('/change-password/:id', authMiddleware, async (req, res) => {
+    if (req.user.role !== 'superadmin' && String(req.user.userId) !== String(req.params.id)) {
+        return res.status(403).json({ message: 'Forbidden: Only Superadmin or the account owner can change this password' });
+    }
+
     const { newPassword } = req.body;
 
     if (!newPassword || typeof newPassword !== 'string' || !newPassword.trim()) {
@@ -186,6 +231,9 @@ router.put('/change-password/:id', authMiddleware, async (req, res) => {
         }
 
         user.password = await bcrypt.hash(newPassword.trim(), 12);
+        user.tokenVersion = (user.tokenVersion ?? 0) + 1;
+        user.failedLoginAttempts = 0;
+        user.lockUntil = null;
         await user.save();
 
         res.json({ message: 'Password changed successfully' });
@@ -195,8 +243,8 @@ router.put('/change-password/:id', authMiddleware, async (req, res) => {
 });
 
 
-// Delete user
-router.delete('/delete/:id', authMiddleware, async (req, res) => {
+// Delete user (Superadmin only)
+router.delete('/delete/:id', authMiddleware, superadminOnly, async (req, res) => {
     try {
         await User.findByIdAndDelete(req.params.id);
         res.status(204).send();
@@ -218,6 +266,7 @@ router.put('/toggle-lock/:id', authMiddleware, async (req, res) => {
         }
 
         user.isLocked = !user.isLocked;
+        user.tokenVersion = (user.tokenVersion ?? 0) + 1;
         await user.save();
 
         res.json({ message: `User ${user.isLocked ? 'locked' : 'unlocked'} successfully`, isLocked: user.isLocked });

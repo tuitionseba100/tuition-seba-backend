@@ -234,11 +234,11 @@ io.use((socket, next) => {
     }
     if (token) {
         try {
-            socket.user = jwt.verify(token, JWT_SECRET);
+            socket.user = jwt.verify(token, JWT_SECRET, { algorithms: ['HS256'] });
         } catch {
             socket.user = null;
         }
-    } else if (process.env.NODE_ENV !== 'production') {
+    } else if (process.env.NODE_ENV !== 'production' && process.env.ALLOW_DEV_AUTH_BYPASS === 'true') {
         socket.user = { role: 'superadmin', username: 'dev' };
     } else {
         socket.user = null;
