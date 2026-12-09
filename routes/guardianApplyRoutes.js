@@ -389,7 +389,7 @@ router.get('/tuition-details/:code', authMiddleware, async (req, res) => {
     }
 });
 
-router.delete('/delete/:id', authMiddleware, superadminOnly, async (req, res) => {
+router.delete('/delete/:id', authMiddleware, async (req, res) => {
     try {
         await GuardianApply.findByIdAndDelete(req.params.id);
         res.status(204).send();
