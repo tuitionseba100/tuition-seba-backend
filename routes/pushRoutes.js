@@ -377,7 +377,10 @@ router.get('/teacher/list', authMiddleware, requirePushPermission, async (req, r
         const filter = andConditions.length === 1 ? andConditions[0] : { $and: andConditions };
 
         const [rows, total] = await Promise.all([
-            RegTeacher.find(filter, '_id name phone premiumCode status currentArea fcmTokens')
+            RegTeacher.find(
+                filter,
+                '_id name phone premiumCode status division district thana pourosova_union_ward currentArea fullAddress fcmTokens'
+            )
                 .sort({ _id: -1 })
                 .skip((page - 1) * limit)
                 .limit(limit)
@@ -393,7 +396,12 @@ router.get('/teacher/list', authMiddleware, requirePushPermission, async (req, r
                 phone: t.phone || '',
                 premiumCode: t.premiumCode || '',
                 status: t.status || '',
+                division: t.division || '',
+                district: t.district || '',
+                thana: t.thana || '',
+                pourosova_union_ward: t.pourosova_union_ward || '',
                 currentArea: t.currentArea || '',
+                fullAddress: t.fullAddress || '',
                 tokenCount,
                 isSubscribed: tokenCount > 0,
             };
