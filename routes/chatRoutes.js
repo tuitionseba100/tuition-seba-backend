@@ -216,4 +216,50 @@ router.patch('/message/:messageId/unsend', authMiddleware, async (req, res) => {
     }
 });
 
+// Lightweight check: whether a teacher has browser push notifications enabled (for AdminChatConsole header)
+router.get('/teacher-push-status/:phone', authMiddleware, async (req, res) => {
+    try {
+        const rawPhone = typeof req.params.phone === 'string' ? req.params.phone.trim() : '';
+        const digits = rawPhone.replace(/\D/g, '');
+        const last10 = digits.length >= 10 ? digits.slice(-10) : '';
+        if (!last10) {
+            return res.json({ subscribed: false, tokenCount: 0 });
+        }
+
+        const exactFormats = [`0${last10}`, `880${last10}`, `+880${last10}`, last10];
+        let teacher = await RegTeacher.findOne(
+            {
+                status: { $ne: 'suspended' },
+                $or: [
+                    { phone: { $in: exactFormats } },
+                    { alternativePhone: { $in: exactFormats } },
+                    { whatsapp: { $in: exactFormats } },
+                ],
+            },
+            'fcmTokens'
+        ).lean();
+
+        if (!teacher) {
+            const pattern = last10.split('').map((d) => d.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')).join('\\D*');
+            const phoneRegex = new RegExp(pattern);
+            teacher = await RegTeacher.findOne(
+                {
+                    status: { $ne: 'suspended' },
+                    $or: [
+                        { phone: phoneRegex },
+                        { alternativePhone: phoneRegex },
+                        { whatsapp: phoneRegex },
+                    ],
+                },
+                'fcmTokens'
+            ).lean();
+        }
+
+        const tokenCount = Array.isArray(teacher?.fcmTokens) ? teacher.fcmTokens.length : 0;
+        res.json({ subscribed: tokenCount > 0, tokenCount });
+    } catch (error) {
+        res.status(500).json({ subscribed: false, tokenCount: 0 });
+    }
+});
+
 module.exports = router;

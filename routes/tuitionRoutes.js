@@ -510,8 +510,22 @@ router.get('/getTableData', authMiddleware, async (req, res) => {
         filter.tuitionType = tuitionType;
     }
 
-    if (applyType) {
-        filter.applyType = applyType;
+    if (applyType && String(applyType).trim()) {
+        const cleanApplyType = String(applyType).trim();
+        if (cleanApplyType.toLowerCase() === 'server') {
+            filter.$and = filter.$and || [];
+            filter.$and.push({
+                $or: [
+                    { applyType: 'Server' },
+                    { applyType: 'server' },
+                    { applyType: { $exists: false } },
+                    { applyType: null },
+                    { applyType: '' },
+                ],
+            });
+        } else {
+            filter.applyType = cleanApplyType;
+        }
     }
 
     if (needsUpdateToday === 'true') {
@@ -974,8 +988,22 @@ router.get('/summary', authMiddleware, async (req, res) => {
         filter.tuitionType = tuitionType;
     }
 
-    if (applyType) {
-        filter.applyType = applyType;
+    if (applyType && String(applyType).trim()) {
+        const cleanApplyType = String(applyType).trim();
+        if (cleanApplyType.toLowerCase() === 'server') {
+            filter.$and = filter.$and || [];
+            filter.$and.push({
+                $or: [
+                    { applyType: 'Server' },
+                    { applyType: 'server' },
+                    { applyType: { $exists: false } },
+                    { applyType: null },
+                    { applyType: '' },
+                ],
+            });
+        } else {
+            filter.applyType = cleanApplyType;
+        }
     }
 
     if (needsUpdateToday === 'true') {
