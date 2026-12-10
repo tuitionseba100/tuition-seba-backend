@@ -63,6 +63,10 @@ async function sendMulticastPush(tokens, { title, body, data = {} }, TargetModel
             },
             data: stringData,
             webpush: {
+                notification: {
+                    icon: '/notification-icon.png',
+                    badge: '/notification-icon.png',
+                },
                 fcmOptions: {
                     link: stringData.url || '/admin/internal-chat',
                 },
