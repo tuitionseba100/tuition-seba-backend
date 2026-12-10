@@ -6,15 +6,8 @@ const moment = require('moment-timezone');
 const path = require('path');
 const { deleteFromR2 } = require('../utils/r2Storage');
 const rateLimit = require('express-rate-limit');
-const crypto = require('crypto');
-const { authMiddleware, JWT_SECRET } = require('../middleware/auth');
-
-// Must match the secret in chatRoutes.js
-const CHAT_TOKEN_SECRET =
-    process.env.CHAT_TOKEN_SECRET ||
-    crypto.createHmac('sha256', JWT_SECRET).update('tsf-chat-token-secret').digest('hex');
-const generateChatToken = (phone) =>
-    crypto.createHmac('sha256', CHAT_TOKEN_SECRET).update(phone).digest('hex');
+const { authMiddleware } = require('../middleware/auth');
+const { generateChatToken } = require('../utils/chatToken');
 
 // Protects against brute-force enumeration of premiumCode + phone combos.
 const checkApplyLimiter = rateLimit({

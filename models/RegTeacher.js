@@ -66,6 +66,7 @@ const teacherSchema = new mongoose.Schema({
     referStatus: { type: String },
     referComment: { type: String },
     isSmsSent: { type: Boolean, default: false },
+    fcmTokens: { type: [String], default: [] },
     createdAt: { type: Date, default: Date.now }
 });
 

@@ -4,18 +4,8 @@ const ChatMessage = require('../models/ChatMessage');
 const RegTeacher = require('../models/RegTeacher');
 const ChatSession = require('../models/ChatSession');
 const jwt = require('jsonwebtoken');
-const crypto = require('crypto');
 const { authMiddleware, JWT_SECRET } = require('../middleware/auth');
-
-const CHAT_TOKEN_SECRET =
-    process.env.CHAT_TOKEN_SECRET ||
-    crypto.createHmac('sha256', JWT_SECRET).update('tsf-chat-token-secret').digest('hex');
-
-// Generate a deterministic token tied to a specific phone number.
-// Anyone who calls check-apply-possible and receives this token proves
-// they own the phone — so they may fetch that phone's chat history.
-const generateChatToken = (phone) =>
-    crypto.createHmac('sha256', CHAT_TOKEN_SECRET).update(phone).digest('hex');
+const { generateChatToken, verifyChatToken } = require('../utils/chatToken');
 
 // Fetch past messages for a chat session (with pagination)
 // Auth: Admin JWT (Authorization header) OR chatToken query param from check-apply-possible
@@ -37,9 +27,8 @@ router.get('/history/:phone', async (req, res) => {
                 return res.status(401).json({ message: 'Invalid admin token' });
             }
         } else if (chatToken) {
-            // Public user path — verify HMAC matches this phone
-            const expected = generateChatToken(phone);
-            if (chatToken !== expected) {
+            // Public user path — constant-time verify HMAC matches this phone
+            if (!verifyChatToken(phone, chatToken)) {
                 return res.status(403).json({ message: 'Access denied' });
             }
         } else {

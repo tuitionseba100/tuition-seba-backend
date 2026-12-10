@@ -1,4 +1,5 @@
 const User = require('../models/User');
+const RegTeacher = require('../models/RegTeacher');
 const { getMessaging } = require('../config/firebaseAdmin');
 
 const INVALID_TOKEN_CODES = new Set([
@@ -6,50 +7,96 @@ const INVALID_TOKEN_CODES = new Set([
     'messaging/invalid-registration-token',
 ]);
 
+const FCM_BATCH_SIZE = 500;
+
+const buildPhoneCandidates = (phone) => {
+    const digits = String(phone || '').replace(/\D/g, '');
+    const last10 = digits.length >= 10 ? digits.slice(-10) : digits;
+    if (!last10 || last10.length < 10) return null;
+    return {
+        last10,
+        exactFormats: [
+            `0${last10}`,
+            `880${last10}`,
+            `+880${last10}`,
+            last10,
+        ],
+    };
+};
+
 /**
- * Shared multicast sender that dispatches an FCM payload to unique tokens
+ * Shared multicast sender that dispatches an FCM payload in 500-token batches
  * and automatically prunes expired/invalid tokens from MongoDB.
  */
-async function sendMulticastPush(tokens, { title, body, data = {} }) {
+async function sendMulticastPush(tokens, { title, body, data = {} }, TargetModel = User) {
     const uniqueTokens = [...new Set((tokens || []).filter(Boolean))];
-    if (uniqueTokens.length === 0) return;
+    if (uniqueTokens.length === 0) {
+        return { tokenCount: 0, successCount: 0, failureCount: 0, errorMessage: '' };
+    }
 
     const messaging = getMessaging();
-    if (!messaging) return;
+    if (!messaging) {
+        return {
+            tokenCount: uniqueTokens.length,
+            successCount: 0,
+            failureCount: uniqueTokens.length,
+            errorMessage: 'Firebase Admin messaging is not initialized',
+        };
+    }
 
     const stringData = Object.fromEntries(
         Object.entries(data).map(([k, v]) => [k, v == null ? '' : String(v)])
     );
 
-    const response = await messaging.sendEachForMulticast({
-        tokens: uniqueTokens,
-        notification: {
-            title: title || 'New Notification',
-            body: body || '',
-        },
-        data: stringData,
-        webpush: {
-            fcmOptions: {
-                link: stringData.url || '/admin/internal-chat',
-            },
-        },
-    });
+    let totalSuccess = 0;
+    let totalFailure = 0;
+    let firstError = '';
+    const invalidTokens = [];
 
-    if (response.failureCount > 0) {
-        const invalidTokens = [];
-        response.responses.forEach((resp, idx) => {
-            if (!resp.success && resp.error && INVALID_TOKEN_CODES.has(resp.error.code)) {
-                invalidTokens.push(uniqueTokens[idx]);
-            }
+    for (let i = 0; i < uniqueTokens.length; i += FCM_BATCH_SIZE) {
+        const batch = uniqueTokens.slice(i, i + FCM_BATCH_SIZE);
+        const response = await messaging.sendEachForMulticast({
+            tokens: batch,
+            notification: {
+                title: title || 'New Notification',
+                body: body || '',
+            },
+            data: stringData,
+            webpush: {
+                fcmOptions: {
+                    link: stringData.url || '/admin/internal-chat',
+                },
+            },
         });
 
-        if (invalidTokens.length > 0) {
-            await User.updateMany(
-                { fcmTokens: { $in: invalidTokens } },
-                { $pull: { fcmTokens: { $in: invalidTokens } } }
-            );
+        totalSuccess += response.successCount || 0;
+        totalFailure += response.failureCount || 0;
+
+        if (response.failureCount > 0) {
+            response.responses.forEach((resp, idx) => {
+                if (!resp.success && resp.error) {
+                    if (!firstError) firstError = resp.error.message || '';
+                    if (INVALID_TOKEN_CODES.has(resp.error.code)) {
+                        invalidTokens.push(batch[idx]);
+                    }
+                }
+            });
         }
     }
+
+    if (invalidTokens.length > 0) {
+        await TargetModel.updateMany(
+            { fcmTokens: { $in: invalidTokens } },
+            { $pull: { fcmTokens: { $in: invalidTokens } } }
+        );
+    }
+
+    return {
+        tokenCount: uniqueTokens.length,
+        successCount: totalSuccess,
+        failureCount: totalFailure,
+        errorMessage: firstError,
+    };
 }
 
 /**
@@ -106,4 +153,53 @@ async function sendPushToChatAgents({ excludeUsernames = [], title, body, data =
     }
 }
 
-module.exports = { sendPushToUsers, sendPushToChatAgents };
+/**
+ * Send an FCM push notification to a verified teacher by phone number.
+ */
+async function sendPushToTeacher(phone, { title, body, data = {} }) {
+    try {
+        if (!phone || !getMessaging()) return;
+
+        const parsed = buildPhoneCandidates(phone);
+        if (!parsed) return;
+
+        // Indexed exact-format lookup first (fast even with 50k+ teachers)
+        let teachers = await RegTeacher.find(
+            {
+                status: { $ne: 'suspended' },
+                fcmTokens: { $exists: true, $ne: [] },
+                $or: [
+                    { phone: { $in: parsed.exactFormats } },
+                    { alternativePhone: { $in: parsed.exactFormats } },
+                    { whatsapp: { $in: parsed.exactFormats } },
+                ],
+            },
+            'fcmTokens'
+        ).lean();
+
+        // Fallback to flexible regex only if formatted phone in DB didn't match exact formats
+        if (teachers.length === 0) {
+            const pattern = parsed.last10.split('').map((d) => d.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')).join('\\D*');
+            const phoneRegex = new RegExp(pattern);
+            teachers = await RegTeacher.find(
+                {
+                    status: { $ne: 'suspended' },
+                    fcmTokens: { $exists: true, $ne: [] },
+                    $or: [
+                        { phone: phoneRegex },
+                        { alternativePhone: phoneRegex },
+                        { whatsapp: phoneRegex },
+                    ],
+                },
+                'fcmTokens'
+            ).lean();
+        }
+
+        const tokens = teachers.flatMap((t) => t.fcmTokens || []);
+        await sendMulticastPush(tokens, { title, body, data }, RegTeacher);
+    } catch (err) {
+        console.error('[Firebase] sendPushToTeacher error:', err.message);
+    }
+}
+
+module.exports = { sendPushToUsers, sendPushToChatAgents, sendPushToTeacher, sendMulticastPush };

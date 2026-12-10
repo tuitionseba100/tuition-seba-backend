@@ -109,7 +109,7 @@ const uploadRoutes = require('./routes/uploadRoutes');
 const locationRoutes = require('./routes/locationRoutes');
 const bkashRoutes = require('./routes/bkashRoutes');
 const pushRoutes = require('./routes/pushRoutes');
-const { sendPushToUsers, sendPushToChatAgents } = require('./utils/pushNotification');
+const { sendPushToUsers, sendPushToChatAgents, sendPushToTeacher } = require('./utils/pushNotification');
 
 const tuitionProcessRoutes = require('./routes/tuitionProcessRoutes');
 
@@ -287,8 +287,10 @@ io.on('connection', (socket) => {
     // Handle sending messages
     socket.on('send_message', async (data) => {
         try {
-            if (!data || !data.phone || !data.text) return;
-            const { phone, premiumCode, sender, senderName, text } = data;
+            if (!data || typeof data.phone !== 'string' || !data.phone.trim() || typeof data.text !== 'string' || !data.text.trim()) return;
+            const { phone, premiumCode, sender, senderName } = data;
+            const text = data.text.slice(0, 4000);
+            if (sender === 'agent' && !socket.user) return;
 
             // Save message & upsert session in parallel to halve delivery latency
             const newMessage = new ChatMessage({
@@ -352,6 +354,18 @@ io.on('connection', (socket) => {
                     },
                 }).catch((pushErr) => {
                     console.error('Live chat push error:', pushErr);
+                });
+            } else if (sender === 'agent') {
+                const preview = String(text).length > 180 ? `${String(text).slice(0, 177)}...` : String(text);
+                sendPushToTeacher(phone, {
+                    title: 'Tuition Seba Forum — New Reply',
+                    body: preview,
+                    data: {
+                        type: 'teacher_chat',
+                        url: '/livechat',
+                    },
+                }).catch((pushErr) => {
+                    console.error('Teacher chat push error:', pushErr);
                 });
             }
 
