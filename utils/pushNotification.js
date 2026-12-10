@@ -100,6 +100,7 @@ async function sendMulticastPush(tokens, { title, body, data = {} }, TargetModel
         successCount: totalSuccess,
         failureCount: totalFailure,
         errorMessage: firstError,
+        invalidTokens,
     };
 }
 

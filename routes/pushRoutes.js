@@ -255,6 +255,81 @@ router.post('/teacher/unregister-token', teacherPushLimiter, async (req, res) =>
     }
 });
 
+// Admin Push Dashboard: Browse & filter teachers with subscription status
+router.get('/teacher/list', authMiddleware, requirePushPermission, async (req, res) => {
+    try {
+        const page = Math.max(parseInt(req.query.page, 10) || 1, 1);
+        const limit = Math.min(Math.max(parseInt(req.query.limit, 10) || 20, 1), 50);
+        const search = typeof req.query.search === 'string' ? req.query.search.trim() : '';
+        const subscription = typeof req.query.subscription === 'string' ? req.query.subscription.trim() : 'all';
+        const status = typeof req.query.status === 'string' ? req.query.status.trim() : '';
+
+        const andConditions = [{ status: { $ne: 'suspended' } }];
+
+        if (status) {
+            andConditions.push({ status: new RegExp(`^${escapeRegex(status)}$`, 'i') });
+        }
+
+        if (subscription === 'subscribed') {
+            andConditions.push({ fcmTokens: { $exists: true, $ne: [] } });
+        } else if (subscription === 'unsubscribed') {
+            andConditions.push({
+                $or: [
+                    { fcmTokens: { $exists: false } },
+                    { fcmTokens: { $size: 0 } },
+                ],
+            });
+        }
+
+        if (search) {
+            const regex = new RegExp(escapeRegex(search), 'i');
+            andConditions.push({
+                $or: [
+                    { name: regex },
+                    { premiumCode: regex },
+                    { phone: regex },
+                    { currentArea: regex },
+                ],
+            });
+        }
+
+        const filter = andConditions.length === 1 ? andConditions[0] : { $and: andConditions };
+
+        const [rows, total] = await Promise.all([
+            RegTeacher.find(filter, '_id name phone premiumCode status currentArea fcmTokens')
+                .sort({ _id: -1 })
+                .skip((page - 1) * limit)
+                .limit(limit)
+                .lean(),
+            RegTeacher.countDocuments(filter),
+        ]);
+
+        const teachers = rows.map((t) => {
+            const tokenCount = Array.isArray(t.fcmTokens) ? t.fcmTokens.length : 0;
+            return {
+                _id: t._id,
+                name: t.name || '',
+                phone: t.phone || '',
+                premiumCode: t.premiumCode || '',
+                status: t.status || '',
+                currentArea: t.currentArea || '',
+                tokenCount,
+                isSubscribed: tokenCount > 0,
+            };
+        });
+
+        res.json({
+            success: true,
+            teachers,
+            total,
+            page,
+            totalPages: Math.max(1, Math.ceil(total / limit)),
+        });
+    } catch (err) {
+        res.status(500).json({ message: 'Failed to load teachers' });
+    }
+});
+
 // Admin Push Dashboard: Lookup teacher by phone or premiumCode
 router.get('/teacher/lookup', authMiddleware, requirePushPermission, async (req, res) => {
     try {
@@ -431,6 +506,141 @@ router.post('/teacher/send', authMiddleware, requirePushPermission, async (req, 
         });
     } catch (err) {
         res.status(500).json({ message: 'Failed to send push notification' });
+    }
+});
+
+// Admin Push Dashboard: Send push notification to multiple teachers (max 50 per request)
+router.post('/teacher/send-bulk', authMiddleware, requirePushPermission, async (req, res) => {
+    try {
+        const { targets, title, body, url } = req.body || {};
+        if (
+            !Array.isArray(targets) ||
+            targets.length === 0 ||
+            typeof title !== 'string' ||
+            typeof body !== 'string' ||
+            !title.trim() ||
+            !body.trim()
+        ) {
+            return res.status(400).json({ message: 'Targets list, Title, and Message are required' });
+        }
+
+        const uniqueTargets = [...new Set(
+            targets
+                .filter((t) => typeof t === 'string' && t.trim())
+                .map((t) => t.trim())
+        )].slice(0, 50);
+
+        if (uniqueTargets.length === 0) {
+            return res.status(400).json({ message: 'At least one valid phone or premium code is required' });
+        }
+
+        const cleanTitle = title.trim().slice(0, 120);
+        const cleanBody = body.trim().slice(0, 500);
+        const trimmedUrl = typeof url === 'string' ? url.trim() : '';
+        const safeUrl = (trimmedUrl.startsWith('/') && !trimmedUrl.startsWith('//') && !trimmedUrl.includes('\\'))
+            ? trimmedUrl.slice(0, 120)
+            : '/livechat';
+
+        const foundTeachers = await Promise.all(uniqueTargets.map((q) => findTeacherByPhoneOrCode(q)));
+        const seenTeacherIds = new Set();
+        const teachers = [];
+        let notFoundCount = 0;
+        let suspendedCount = 0;
+
+        for (const t of foundTeachers) {
+            if (!t) {
+                notFoundCount += 1;
+                continue;
+            }
+            const idStr = String(t._id);
+            if (seenTeacherIds.has(idStr)) continue;
+            seenTeacherIds.add(idStr);
+            if (t.status === 'suspended') {
+                suspendedCount += 1;
+                continue;
+            }
+            teachers.push(t);
+        }
+
+        const allTokens = teachers.flatMap((t) => (Array.isArray(t.fcmTokens) ? t.fcmTokens : []));
+        let batchResult = { tokenCount: 0, successCount: 0, failureCount: 0, errorMessage: '', invalidTokens: [] };
+        if (allTokens.length > 0) {
+            batchResult = await sendMulticastPush(
+                allTokens,
+                {
+                    title: cleanTitle,
+                    body: cleanBody,
+                    data: {
+                        type: 'teacher_chat',
+                        url: safeUrl,
+                    },
+                },
+                RegTeacher
+            );
+        }
+
+        const invalidSet = new Set(batchResult.invalidTokens || []);
+        const logsToInsert = teachers.map((teacher) => {
+            const tokens = Array.isArray(teacher.fcmTokens) ? teacher.fcmTokens : [];
+            if (tokens.length === 0) {
+                return {
+                    sentBy: req.staffSender || 'Admin',
+                    teacherId: teacher._id,
+                    teacherName: teacher.name || '',
+                    phone: teacher.phone || '',
+                    premiumCode: teacher.premiumCode || '',
+                    title: cleanTitle,
+                    body: cleanBody,
+                    url: safeUrl,
+                    status: 'no_token',
+                    tokenCount: 0,
+                    successCount: 0,
+                    failureCount: 0,
+                    errorMessage: 'Teacher has not enabled browser notifications yet',
+                };
+            }
+            const validCount = tokens.filter((tk) => !invalidSet.has(tk)).length;
+            const status = batchResult.successCount > 0 && validCount > 0 ? 'sent' : 'failed';
+            return {
+                sentBy: req.staffSender || 'Admin',
+                teacherId: teacher._id,
+                teacherName: teacher.name || '',
+                phone: teacher.phone || '',
+                premiumCode: teacher.premiumCode || '',
+                title: cleanTitle,
+                body: cleanBody,
+                url: safeUrl,
+                status,
+                tokenCount: tokens.length,
+                successCount: status === 'sent' ? validCount : 0,
+                failureCount: status === 'sent' ? tokens.length - validCount : tokens.length,
+                errorMessage: status === 'failed' ? (batchResult.errorMessage || 'Delivery failed') : '',
+            };
+        });
+
+        if (logsToInsert.length > 0) {
+            await PushLog.insertMany(logsToInsert);
+        }
+
+        const sentTeachers = logsToInsert.filter((l) => l.status === 'sent').length;
+        const noTokenTeachers = logsToInsert.filter((l) => l.status === 'no_token').length;
+        const failedTeachers = logsToInsert.filter((l) => l.status === 'failed').length;
+
+        res.json({
+            success: true,
+            summary: {
+                totalRequested: uniqueTargets.length,
+                matched: teachers.length,
+                sentTeachers,
+                noTokenTeachers,
+                failedTeachers,
+                notFoundCount,
+                suspendedCount,
+            },
+            message: `Processed ${teachers.length} teacher(s): ${sentTeachers} sent, ${noTokenTeachers} not subscribed, ${failedTeachers} failed${notFoundCount ? `, ${notFoundCount} not found` : ''}${suspendedCount ? `, ${suspendedCount} suspended` : ''}.`,
+        });
+    } catch (err) {
+        res.status(500).json({ message: 'Failed to send bulk push notifications' });
     }
 });
 
