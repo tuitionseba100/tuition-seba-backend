@@ -263,6 +263,14 @@ router.get('/teacher/list', authMiddleware, requirePushPermission, async (req, r
         const search = typeof req.query.search === 'string' ? req.query.search.trim() : '';
         const subscription = typeof req.query.subscription === 'string' ? req.query.subscription.trim() : 'all';
         const status = typeof req.query.status === 'string' ? req.query.status.trim() : '';
+        const premiumCode = typeof req.query.premiumCode === 'string' ? req.query.premiumCode.trim() : '';
+        const name = typeof req.query.name === 'string' ? req.query.name.trim() : '';
+        const phone = typeof req.query.phone === 'string' ? req.query.phone.trim() : '';
+        const division = typeof req.query.division === 'string' ? req.query.division.trim() : '';
+        const district = typeof req.query.district === 'string' ? req.query.district.trim() : '';
+        const thana = typeof req.query.thana === 'string' ? req.query.thana.trim() : '';
+        const pourosovaUnionWard = typeof req.query.pourosova_union_ward === 'string' ? req.query.pourosova_union_ward.trim() : '';
+        const currentArea = typeof req.query.currentArea === 'string' ? req.query.currentArea.trim() : '';
 
         const andConditions = [{ status: { $ne: 'suspended' } }];
 
@@ -277,6 +285,79 @@ router.get('/teacher/list', authMiddleware, requirePushPermission, async (req, r
                 $or: [
                     { fcmTokens: { $exists: false } },
                     { fcmTokens: { $size: 0 } },
+                ],
+            });
+        }
+
+        if (premiumCode) {
+            andConditions.push({ premiumCode: new RegExp(escapeRegex(premiumCode), 'i') });
+        }
+
+        if (name) {
+            andConditions.push({ name: new RegExp(escapeRegex(name), 'i') });
+        }
+
+        if (phone) {
+            const pRegex = new RegExp(escapeRegex(phone), 'i');
+            andConditions.push({
+                $or: [
+                    { phone: pRegex },
+                    { alternativePhone: pRegex },
+                    { whatsapp: pRegex },
+                ],
+            });
+        }
+
+        if (division) {
+            let divPattern = escapeRegex(division);
+            if (/^(chittagong|chattogram)$/i.test(division)) {
+                divPattern = '(?:chittagong|chattogram)';
+            }
+            const divRegex = new RegExp(`^${divPattern}$`, 'i');
+            andConditions.push({
+                $or: [
+                    { division: divRegex },
+                    { city: divRegex },
+                ],
+            });
+        }
+
+        if (district) {
+            const distRegex = new RegExp(`^${escapeRegex(district)}$`, 'i');
+            andConditions.push({
+                $or: [
+                    { district: distRegex },
+                    { city: distRegex },
+                ],
+            });
+        }
+
+        if (thana) {
+            const thanaRegex = new RegExp(`^${escapeRegex(thana)}$`, 'i');
+            andConditions.push({
+                $or: [
+                    { thana: thanaRegex },
+                    { currentArea: new RegExp(escapeRegex(thana), 'i') },
+                ],
+            });
+        }
+
+        if (pourosovaUnionWard) {
+            const unitRegex = new RegExp(`^${escapeRegex(pourosovaUnionWard)}$`, 'i');
+            andConditions.push({
+                $or: [
+                    { pourosova_union_ward: unitRegex },
+                    { currentArea: new RegExp(escapeRegex(pourosovaUnionWard), 'i') },
+                ],
+            });
+        }
+
+        if (currentArea) {
+            const areaRegex = new RegExp(escapeRegex(currentArea), 'i');
+            andConditions.push({
+                $or: [
+                    { currentArea: areaRegex },
+                    { expectedTuitionAreas: areaRegex },
                 ],
             });
         }
