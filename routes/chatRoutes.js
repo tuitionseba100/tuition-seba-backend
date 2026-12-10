@@ -68,10 +68,10 @@ router.get('/unread-status', authMiddleware, async (req, res) => {
     }
 });
 
-// Fetch active chat sessions (for the Agent console, with search and limit)
+// Fetch active chat sessions (for the Agent console, with search, cursor pagination, and limit)
 router.get('/sessions', authMiddleware, async (req, res) => {
     try {
-        const { search } = req.query;
+        const { search, before } = req.query;
         const limit = Math.min(parseInt(req.query.limit) || 100, 300);
         const fields = 'phone name premiumCode assignedTo lastSender lastMessage lastMessageAt unreadCount';
 
@@ -91,6 +91,18 @@ router.get('/sessions', authMiddleware, async (req, res) => {
                 .limit(limit)
                 .lean();
             return res.json(sessions);
+        }
+
+        if (before) {
+            const beforeDate = new Date(before);
+            if (!Number.isNaN(beforeDate.getTime())) {
+                const olderSessions = await ChatSession.find({ lastMessageAt: { $lt: beforeDate } })
+                    .select(fields)
+                    .sort({ lastMessageAt: -1 })
+                    .limit(limit)
+                    .lean();
+                return res.json(olderSessions);
+            }
         }
 
         // Always include unread sessions (even if older than latest 100) without increasing payload limit
