@@ -107,7 +107,7 @@ const authMiddleware = async (req, res, next) => {
             if (tokenVersion !== (user.tokenVersion ?? 0)) {
                 return res.status(401).json({ message: 'Session expired. Please log in again.' });
             }
-            if (user.role !== 'superadmin' && verified.iat && verified.iat < getLastMidnightBdtUnix()) {
+            if (verified.iat && verified.iat < getLastMidnightBdtUnix()) {
                 return res.status(401).json({ message: 'Session expired at midnight. Please log in again.' });
             }
             if (isNightLockActive(user)) {

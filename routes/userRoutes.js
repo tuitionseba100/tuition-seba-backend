@@ -127,9 +127,7 @@ router.post('/login', loginLimiter, async (req, res) => {
             });
         }
 
-        const tokenExpiry = user.role !== 'superadmin'
-            ? getSecondsUntilMidnightBDT()
-            : '2d';
+        const tokenExpiry = getSecondsUntilMidnightBDT();
 
         const token = signToken(
             { userId: user._id, role: user.role, tokenVersion: user.tokenVersion ?? 0 },
