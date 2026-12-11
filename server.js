@@ -463,23 +463,96 @@ io.on('connection', (socket) => {
     });
 
     // ─── Internal Employee Chat Events ────────────────────────────────────────
+    if (!io.internalOnlineUsers) io.internalOnlineUsers = new Map(); // username -> Set<socketId>
+    if (!io.internalLastSeen) io.internalLastSeen = new Map(); // username -> ISO string
+
+    const getInternalPresenceSnapshot = () => {
+        const snapshot = {};
+        for (const [uname, sockets] of io.internalOnlineUsers.entries()) {
+            snapshot[uname] = {
+                online: sockets.size > 0,
+                lastSeen: io.internalLastSeen.get(uname) || null,
+            };
+        }
+        for (const [uname, ts] of io.internalLastSeen.entries()) {
+            if (!snapshot[uname]) {
+                snapshot[uname] = { online: false, lastSeen: ts };
+            }
+        }
+        return snapshot;
+    };
 
     // Each employee joins a personal room so we can push messages directly to them
     socket.on('join_internal_room', ({ username }) => {
         if (!socket.user || !username) return;
         socket.join(`internal_user_${username}`);
-        console.log(`Employee joined internal room: internal_user_${username}`);
+        socket.internalUsername = username;
+
+        if (!io.internalOnlineUsers.has(username)) {
+            io.internalOnlineUsers.set(username, new Set());
+        }
+        io.internalOnlineUsers.get(username).add(socket.id);
+        const nowIso = new Date().toISOString();
+        io.internalLastSeen.set(username, nowIso);
+
+        socket.emit('internal_presence_snapshot', getInternalPresenceSnapshot());
+        socket.broadcast.emit('internal_presence_update', {
+            username,
+            online: true,
+            lastSeen: nowIso,
+        });
+    });
+
+    socket.on('get_internal_presence', () => {
+        if (!socket.user) return;
+        socket.emit('internal_presence_snapshot', getInternalPresenceSnapshot());
+    });
+
+    socket.on('disconnect', () => {
+        const uname = socket.internalUsername;
+        if (uname && io.internalOnlineUsers && io.internalOnlineUsers.has(uname)) {
+            const set = io.internalOnlineUsers.get(uname);
+            set.delete(socket.id);
+            if (set.size === 0) {
+                io.internalOnlineUsers.delete(uname);
+                const nowIso = new Date().toISOString();
+                io.internalLastSeen.set(uname, nowIso);
+                io.emit('internal_presence_update', {
+                    username: uname,
+                    online: false,
+                    lastSeen: nowIso,
+                });
+            }
+        }
     });
 
     // Send an internal message (text or task card)
     socket.on('send_internal_message', async (data) => {
         try {
             if (!socket.user) return;
-            const { conversationId, senderId, senderName, text, type, taskData } = data;
+            const { conversationId, senderId, senderName, text, type, taskData, replyTo, mentions } = data;
             if (!conversationId || !senderId) return;
 
             const isTask = type === 'task' && taskData;
             if (!isTask && !text) return; // plain text must have content
+
+            const safeReplyTo = replyTo && replyTo.messageId
+                ? {
+                    messageId: String(replyTo.messageId),
+                    senderName: String(replyTo.senderName || ''),
+                    text: String(replyTo.text || '').slice(0, 200),
+                }
+                : undefined;
+
+            // Extract @mentions from text or explicit mentions array
+            const extractedMentions = new Set(Array.isArray(mentions) ? mentions.map(String) : []);
+            if (text) {
+                const regex = /@([a-zA-Z0-9_.-]+)/g;
+                let m;
+                while ((m = regex.exec(text)) !== null) {
+                    extractedMentions.add(m[1]);
+                }
+            }
 
             // Build the message — task fields embedded directly, no separate collection
             const msgFields = isTask
@@ -491,8 +564,16 @@ io.on('connection', (socket) => {
                     taskAssignedTo: taskData.assignedTo || '',
                     taskDueDate: taskData.dueDate || null,
                     taskStatus: 'pending',
+                    ...(safeReplyTo ? { replyTo: safeReplyTo } : {}),
                 }
-                : { conversationId, senderId, senderName, text };
+                : {
+                    conversationId,
+                    senderId,
+                    senderName,
+                    text,
+                    mentions: Array.from(extractedMentions),
+                    ...(safeReplyTo ? { replyTo: safeReplyTo } : {}),
+                };
 
             const newMsg = new InternalChatMessage(msgFields);
             await newMsg.save();
@@ -503,6 +584,9 @@ io.on('connection', (socket) => {
                 conversation.lastMessage = isTask ? `\uD83D\uDCCB ${taskData.title}` : text;
                 conversation.lastSenderName = senderName;
                 conversation.lastMessageAt = new Date();
+                if (!conversation.lastReadAt) conversation.lastReadAt = new Map();
+                conversation.lastReadAt.set(senderId, new Date());
+                if (!conversation.unreadCounts) conversation.unreadCounts = new Map();
                 for (const participant of conversation.participants) {
                     if (participant !== senderId) {
                         const prev = conversation.unreadCounts.get(participant) || 0;
@@ -511,33 +595,67 @@ io.on('connection', (socket) => {
                 }
                 await conversation.save();
 
+                const validMentions = Array.from(extractedMentions).filter(
+                    (u) => u !== senderId && conversation.participants.includes(u)
+                );
+
                 // Push to all participants
                 for (const participant of conversation.participants) {
                     io.to(`internal_user_${participant}`).emit('receive_internal_message', newMsg);
                     io.to(`internal_user_${participant}`).emit('internal_conversation_updated', conversation);
+                    if (validMentions.includes(participant)) {
+                        io.to(`internal_user_${participant}`).emit('internal_mention_alert', {
+                            conversationId: String(conversationId),
+                            messageId: String(newMsg._id),
+                            senderId,
+                            senderName,
+                            conversationName: conversation.name || senderName,
+                            text,
+                        });
+                    }
                 }
 
                 // Send FCM web push notification to other participants
                 const recipients = conversation.participants.filter((p) => p !== senderId);
                 if (recipients.length > 0) {
+                    const mentionedRecipients = recipients.filter((p) => validMentions.includes(p));
+                    const normalRecipients = recipients.filter((p) => !validMentions.includes(p));
                     const pushTitle = conversation.type === 'group' && conversation.name
                         ? `${conversation.name} — ${senderName}`
                         : (senderName || 'Team Chat');
                     const pushBody = isTask
                         ? `📋 New task: ${taskData.title}`
                         : text;
-                    sendPushToUsers(recipients, {
-                        title: pushTitle,
-                        body: pushBody,
-                        data: {
-                            type: 'internal_chat',
-                            conversationId: String(conversationId),
-                            senderId: String(senderId),
-                            url: '/admin/internal-chat',
-                        },
-                    }).catch((pushErr) => {
-                        console.error('Internal chat push error:', pushErr);
-                    });
+
+                    if (mentionedRecipients.length > 0) {
+                        sendPushToUsers(mentionedRecipients, {
+                            title: `🔔 Mentioned you — ${pushTitle}`,
+                            body: pushBody,
+                            data: {
+                                type: 'internal_chat_mention',
+                                conversationId: String(conversationId),
+                                senderId: String(senderId),
+                                url: '/admin/internal-chat',
+                            },
+                        }).catch((pushErr) => {
+                            console.error('Internal chat mention push error:', pushErr);
+                        });
+                    }
+
+                    if (normalRecipients.length > 0) {
+                        sendPushToUsers(normalRecipients, {
+                            title: pushTitle,
+                            body: pushBody,
+                            data: {
+                                type: 'internal_chat',
+                                conversationId: String(conversationId),
+                                senderId: String(senderId),
+                                url: '/admin/internal-chat',
+                            },
+                        }).catch((pushErr) => {
+                            console.error('Internal chat push error:', pushErr);
+                        });
+                    }
                 }
             }
         } catch (err) {

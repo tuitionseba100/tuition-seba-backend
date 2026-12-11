@@ -15,6 +15,16 @@ const internalChatMessageSchema = new mongoose.Schema({
     taskDueDate:     { type: Date, default: null },
     taskStatus:      { type: String, enum: ['pending', 'in_review', 'done'], default: 'pending' },
 
+    // Reply / Quote metadata
+    replyTo: {
+        messageId:  { type: String, default: '' },
+        senderName: { type: String, default: '' },
+        text:       { type: String, default: '' },
+    },
+
+    // @mentions (array of usernames)
+    mentions: { type: [String], default: [] },
+
     isUnsent: { type: Boolean, default: false },
     deletedBy: { type: String, default: null },
 }, { timestamps: true });

@@ -523,6 +523,16 @@ router.get('/getTableData', authMiddleware, async (req, res) => {
                     { applyType: '' },
                 ],
             });
+        } else if (cleanApplyType.toLowerCase() === 'unassigned') {
+            filter.$and = filter.$and || [];
+            filter.$and.push({
+                $or: [
+                    { applyType: { $exists: false } },
+                    { applyType: null },
+                    { applyType: '' },
+                    { applyType: 'Unassigned' },
+                ],
+            });
         } else {
             filter.applyType = cleanApplyType;
         }
@@ -999,6 +1009,16 @@ router.get('/summary', authMiddleware, async (req, res) => {
                     { applyType: { $exists: false } },
                     { applyType: null },
                     { applyType: '' },
+                ],
+            });
+        } else if (cleanApplyType.toLowerCase() === 'unassigned') {
+            filter.$and = filter.$and || [];
+            filter.$and.push({
+                $or: [
+                    { applyType: { $exists: false } },
+                    { applyType: null },
+                    { applyType: '' },
+                    { applyType: 'Unassigned' },
                 ],
             });
         } else {

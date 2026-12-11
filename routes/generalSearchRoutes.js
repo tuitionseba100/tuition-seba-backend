@@ -10,10 +10,24 @@ const TeacherPayment = require('../models/TeacherPayment');
 const Payment = require('../models/Payment');
 const RefundPayment = require('../models/RefundPayment');
 const TaskData = require('../models/TaskData');
+const BkashTransaction = require('../models/BkashTransaction');
+const ServiceCharge = require('../models/ServiceCharge');
+const ComplaintSuggestion = require('../models/ComplaintSuggestion');
 const { authMiddleware } = require('../middleware/auth');
 
 // Protect all general search endpoints — staff/admin only
 router.use(authMiddleware);
+
+const parseSelectedModules = (modulesParam, allowedKeys) => {
+    if (modulesParam === undefined || modulesParam === null || String(modulesParam).trim() === '') {
+        return new Set(allowedKeys);
+    }
+    const requested = String(modulesParam)
+        .split(',')
+        .map((m) => m.trim())
+        .filter((m) => allowedKeys.includes(m));
+    return new Set(requested);
+};
 
 // General Phone Search Route
 router.get('/phone/:phoneNumber', async (req, res) => {
@@ -30,7 +44,23 @@ router.get('/phone/:phoneNumber', async (req, res) => {
         // Regex to match the end of the phone fields
         const phoneRegex = new RegExp(last10Digits);
 
-        // Search across models with field projection and .lean() for zero bloat
+        const PHONE_MODULE_KEYS = [
+            'guardianApplies',
+            'leads',
+            'phones',
+            'teachers',
+            'tuitions',
+            'tuitionApplies',
+            'teacherPayments',
+            'payments',
+            'refunds',
+            'bkashTransactions',
+            'serviceCharges',
+            'complaints',
+        ];
+        const selected = parseSelectedModules(req.query.modules, PHONE_MODULE_KEYS);
+
+        // Search only selected modules with field projection, .limit(500), and .lean()
         const [
             guardianApplies,
             leads,
@@ -40,21 +70,27 @@ router.get('/phone/:phoneNumber', async (req, res) => {
             tuitionApplies,
             teacherPayments,
             payments,
-            refunds
+            refunds,
+            bkashTransactions,
+            serviceCharges,
+            complaints
         ] = await Promise.all([
-            GuardianApply.find({ phone: phoneRegex })
+            selected.has('guardianApplies') ? GuardianApply.find({ phone: phoneRegex })
                 .select('studentName phone tuitionCode appliedAt status')
                 .sort({ _id: -1 })
-                .lean(),
-            Lead.find({ phone: phoneRegex })
+                .limit(500)
+                .lean() : Promise.resolve([]),
+            selected.has('leads') ? Lead.find({ phone: phoneRegex })
                 .select('name phone status tuitionCode')
                 .sort({ _id: -1 })
-                .lean(),
-            Phone.find({ phone: phoneRegex })
+                .limit(500)
+                .lean() : Promise.resolve([]),
+            selected.has('phones') ? Phone.find({ phone: phoneRegex })
                 .select('phone isSpam isBest isExpress note')
                 .sort({ _id: -1 })
-                .lean(),
-            RegTeacher.find({
+                .limit(500)
+                .lean() : Promise.resolve([]),
+            selected.has('teachers') ? RegTeacher.find({
                 $or: [
                     { phone: phoneRegex },
                     { alternativePhone: phoneRegex },
@@ -65,8 +101,9 @@ router.get('/phone/:phoneNumber', async (req, res) => {
             })
                 .select('premiumCode name phone alternativePhone whatsapp status')
                 .sort({ _id: -1 })
-                .lean(),
-            Tuition.find({
+                .limit(500)
+                .lean() : Promise.resolve([]),
+            selected.has('tuitions') ? Tuition.find({
                 $or: [
                     { guardianNumber: phoneRegex },
                     { tutorNumber: phoneRegex }
@@ -75,12 +112,14 @@ router.get('/phone/:phoneNumber', async (req, res) => {
             })
                 .select('tuitionCode city area guardianNumber tutorNumber status lastUpdate lastUpdateComment nextUpdateDate nextUpdateComment')
                 .sort({ _id: -1 })
-                .lean(),
-            TuitionApply.find({ phone: phoneRegex })
-                .select('name phone tuitionCode status')
+                .limit(500)
+                .lean() : Promise.resolve([]),
+            selected.has('tuitionApplies') ? TuitionApply.find({ phone: phoneRegex })
+                .select('name phone tuitionCode premiumCode status')
                 .sort({ _id: -1 })
-                .lean(),
-            TeacherPayment.find({
+                .limit(500)
+                .lean() : Promise.resolve([]),
+            selected.has('teacherPayments') ? TeacherPayment.find({
                 $or: [
                     { paymentNumber: phoneRegex },
                     { personalPhone: phoneRegex }
@@ -89,8 +128,9 @@ router.get('/phone/:phoneNumber', async (req, res) => {
             })
                 .select('tuitionCode personalPhone amount status')
                 .sort({ _id: -1 })
-                .lean(),
-            Payment.find({
+                .limit(500)
+                .lean() : Promise.resolve([]),
+            selected.has('payments') ? Payment.find({
                 $or: [
                     { tutorNumber: phoneRegex },
                     { paymentNumber: phoneRegex }
@@ -98,8 +138,9 @@ router.get('/phone/:phoneNumber', async (req, res) => {
             })
                 .select('tuitionCode tutorNumber receivedTk duePayment totalReceivedTk paymentStatus')
                 .sort({ _id: -1 })
-                .lean(),
-            RefundPayment.find({
+                .limit(500)
+                .lean() : Promise.resolve([]),
+            selected.has('refunds') ? RefundPayment.find({
                 $or: [
                     { paymentNumber: phoneRegex },
                     { personalPhone: phoneRegex }
@@ -107,7 +148,34 @@ router.get('/phone/:phoneNumber', async (req, res) => {
             })
                 .select('tuitionCode personalPhone amount status')
                 .sort({ _id: -1 })
-                .lean()
+                .limit(500)
+                .lean() : Promise.resolve([]),
+            selected.has('bkashTransactions') ? BkashTransaction.find({
+                $or: [
+                    { tutorNumber: phoneRegex },
+                    { customerMsisdn: phoneRegex },
+                    { payerAccount: phoneRegex }
+                ]
+            })
+                .select('tuitionCode premiumCode tutorNumber payerAccount amount status trxId paymentId createdAt')
+                .sort({ _id: -1 })
+                .limit(500)
+                .lean() : Promise.resolve([]),
+            selected.has('serviceCharges') ? ServiceCharge.find({
+                $or: [
+                    { paymentNumber: phoneRegex },
+                    { personalPhone: phoneRegex }
+                ]
+            })
+                .select('tuitionCode teacherCode name paymentNumber personalPhone amount status nextPaymentDate createdAt')
+                .sort({ _id: -1 })
+                .limit(500)
+                .lean() : Promise.resolve([]),
+            selected.has('complaints') ? ComplaintSuggestion.find({ phone: phoneRegex })
+                .select('type category name phone teacherCode description status isSpam isBest createdAt')
+                .sort({ _id: -1 })
+                .limit(500)
+                .lean() : Promise.resolve([])
         ]);
 
         res.json({
@@ -119,7 +187,10 @@ router.get('/phone/:phoneNumber', async (req, res) => {
             tuitionApplies,
             teacherPayments,
             payments,
-            refunds
+            refunds,
+            bkashTransactions,
+            serviceCharges,
+            complaints
         });
 
     } catch (err) {
@@ -133,7 +204,20 @@ router.get('/tuition/:tuitionCode', async (req, res) => {
     try {
         const { tuitionCode } = req.params;
 
-        // Search across models with field projection and .lean() for zero bloat
+        const TUITION_MODULE_KEYS = [
+            'tuitionApplies',
+            'tuitions',
+            'teacherPayments',
+            'taskDatas',
+            'refunds',
+            'payments',
+            'leads',
+            'bkashTransactions',
+            'serviceCharges',
+        ];
+        const selected = parseSelectedModules(req.query.modules, TUITION_MODULE_KEYS);
+
+        // Search only selected modules with field projection, .limit(500), and .lean()
         const [
             tuitionApplies,
             tuitions,
@@ -141,36 +225,55 @@ router.get('/tuition/:tuitionCode', async (req, res) => {
             taskDatas,
             refunds,
             payments,
-            leads
+            leads,
+            bkashTransactions,
+            serviceCharges
         ] = await Promise.all([
-            TuitionApply.find({ tuitionCode })
-                .select('name phone tuitionCode status')
+            selected.has('tuitionApplies') ? TuitionApply.find({ tuitionCode })
+                .select('name phone tuitionCode premiumCode status')
                 .sort({ _id: -1 })
-                .lean(),
-            Tuition.find({ tuitionCode, isSoftDelete: { $ne: true } })
+                .limit(500)
+                .lean() : Promise.resolve([]),
+            selected.has('tuitions') ? Tuition.find({ tuitionCode, isSoftDelete: { $ne: true } })
                 .select('tuitionCode city area guardianNumber tutorNumber status lastUpdate lastUpdateComment nextUpdateDate nextUpdateComment')
                 .sort({ _id: -1 })
-                .lean(),
-            TeacherPayment.find({ tuitionCode, isSoftDelete: { $ne: true } })
+                .limit(500)
+                .lean() : Promise.resolve([]),
+            selected.has('teacherPayments') ? TeacherPayment.find({ tuitionCode, isSoftDelete: { $ne: true } })
                 .select('tuitionCode personalPhone amount status')
                 .sort({ _id: -1 })
-                .lean(),
-            TaskData.find({ tuitionCode })
-                .select('tuitionCode taskType status note')
+                .limit(500)
+                .lean() : Promise.resolve([]),
+            selected.has('taskDatas') ? TaskData.find({ tuitionCode })
+                .select('tuitionCode taskType status note createdBy')
                 .sort({ _id: -1 })
-                .lean(),
-            RefundPayment.find({ tuitionCode })
+                .limit(500)
+                .lean() : Promise.resolve([]),
+            selected.has('refunds') ? RefundPayment.find({ tuitionCode })
                 .select('tuitionCode personalPhone amount status')
                 .sort({ _id: -1 })
-                .lean(),
-            Payment.find({ tuitionCode })
+                .limit(500)
+                .lean() : Promise.resolve([]),
+            selected.has('payments') ? Payment.find({ tuitionCode })
                 .select('tuitionCode tutorNumber receivedTk duePayment totalReceivedTk paymentStatus')
                 .sort({ _id: -1 })
-                .lean(),
-            Lead.find({ tuitionCode })
+                .limit(500)
+                .lean() : Promise.resolve([]),
+            selected.has('leads') ? Lead.find({ tuitionCode })
                 .select('name phone status tuitionCode')
                 .sort({ _id: -1 })
-                .lean()
+                .limit(500)
+                .lean() : Promise.resolve([]),
+            selected.has('bkashTransactions') ? BkashTransaction.find({ tuitionCode })
+                .select('tuitionCode premiumCode tutorNumber payerAccount amount status trxId paymentId createdAt')
+                .sort({ _id: -1 })
+                .limit(500)
+                .lean() : Promise.resolve([]),
+            selected.has('serviceCharges') ? ServiceCharge.find({ tuitionCode })
+                .select('tuitionCode teacherCode name paymentNumber personalPhone amount status nextPaymentDate createdAt')
+                .sort({ _id: -1 })
+                .limit(500)
+                .lean() : Promise.resolve([])
         ]);
 
         res.json({
@@ -180,11 +283,113 @@ router.get('/tuition/:tuitionCode', async (req, res) => {
             taskDatas,
             refunds,
             payments,
-            leads
+            leads,
+            bkashTransactions,
+            serviceCharges
         });
 
     } catch (err) {
         console.error('Tuition Search Error:', err);
+        res.status(500).json({ message: err.message });
+    }
+});
+
+// General Teacher / Premium Code Search Route
+router.get('/teacher/:teacherCode', async (req, res) => {
+    try {
+        const rawCode = String(req.params.teacherCode || '').trim();
+        if (!rawCode) {
+            return res.status(400).json({ message: 'Teacher code is required.' });
+        }
+        const escaped = rawCode.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+        const codeRegex = new RegExp(`^${escaped}$`, 'i');
+
+        const TEACHER_MODULE_KEYS = [
+            'teachers',
+            'tuitionApplies',
+            'payments',
+            'bkashTransactions',
+            'serviceCharges',
+            'complaints',
+        ];
+        const selected = parseSelectedModules(req.query.modules, TEACHER_MODULE_KEYS);
+
+        const [
+            teachers,
+            tuitionApplies,
+            payments,
+            bkashTransactions,
+            serviceCharges,
+            complaints,
+        ] = await Promise.all([
+            selected.has('teachers') ? RegTeacher.find({ premiumCode: codeRegex })
+                .select('premiumCode name phone alternativePhone whatsapp status')
+                .sort({ _id: -1 })
+                .limit(500)
+                .lean() : Promise.resolve([]),
+            selected.has('tuitionApplies') ? TuitionApply.find({ premiumCode: codeRegex })
+                .select('name phone tuitionCode premiumCode status')
+                .sort({ _id: -1 })
+                .limit(500)
+                .lean() : Promise.resolve([]),
+            selected.has('payments') ? Payment.find({ premiumCode: codeRegex })
+                .select('tuitionCode tutorNumber receivedTk duePayment totalReceivedTk paymentStatus')
+                .sort({ _id: -1 })
+                .limit(500)
+                .lean() : Promise.resolve([]),
+            selected.has('bkashTransactions') ? BkashTransaction.find({ premiumCode: codeRegex })
+                .select('tuitionCode premiumCode tutorNumber payerAccount amount status trxId paymentId createdAt')
+                .sort({ _id: -1 })
+                .limit(500)
+                .lean() : Promise.resolve([]),
+            selected.has('serviceCharges') ? ServiceCharge.find({ teacherCode: codeRegex })
+                .select('tuitionCode teacherCode name paymentNumber personalPhone amount status nextPaymentDate createdAt')
+                .sort({ _id: -1 })
+                .limit(500)
+                .lean() : Promise.resolve([]),
+            selected.has('complaints') ? ComplaintSuggestion.find({ teacherCode: codeRegex })
+                .select('type category name phone teacherCode description status isSpam isBest createdAt')
+                .sort({ _id: -1 })
+                .limit(500)
+                .lean() : Promise.resolve([]),
+        ]);
+
+        res.json({
+            teachers,
+            tuitionApplies,
+            payments,
+            bkashTransactions,
+            serviceCharges,
+            complaints,
+        });
+    } catch (err) {
+        console.error('Teacher Code Search Error:', err);
+        res.status(500).json({ message: err.message });
+    }
+});
+
+// Fetch a single full record by type and id for modal inspection in General Search
+router.get('/record/:type/:id', async (req, res) => {
+    try {
+        const { type, id } = req.params;
+        const MODEL_MAP = {
+            teacher: RegTeacher,
+            tuition: Tuition,
+            payment: Payment,
+            task: TaskData,
+            tuitionApply: TuitionApply,
+        };
+        const Model = MODEL_MAP[type];
+        if (!Model) {
+            return res.status(400).json({ message: 'Invalid record type' });
+        }
+        const doc = await Model.findById(id).lean();
+        if (!doc) {
+            return res.status(404).json({ message: 'Record not found' });
+        }
+        res.json(doc);
+    } catch (err) {
+        console.error('General Search Record Fetch Error:', err);
         res.status(500).json({ message: err.message });
     }
 });

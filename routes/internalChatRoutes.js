@@ -170,7 +170,10 @@ router.post('/read/:conversationId', authMiddleware, async (req, res) => {
         const conversation = await InternalConversation.findById(req.params.conversationId);
         if (!conversation) return res.status(404).json({ message: 'Conversation not found' });
 
+        if (!conversation.unreadCounts) conversation.unreadCounts = new Map();
+        if (!conversation.lastReadAt) conversation.lastReadAt = new Map();
         conversation.unreadCounts.set(username, 0);
+        conversation.lastReadAt.set(username, new Date());
         await conversation.save();
 
         const io = req.app.get('socketio');
@@ -179,6 +182,15 @@ router.post('/read/:conversationId', authMiddleware, async (req, res) => {
                 conversationId: req.params.conversationId,
                 count: 0,
             });
+            for (const participant of conversation.participants) {
+                if (participant !== username) {
+                    io.to(`internal_user_${participant}`).emit('internal_read_receipt', {
+                        conversationId: req.params.conversationId,
+                        username,
+                        readAt: conversation.lastReadAt.get(username),
+                    });
+                }
+            }
         }
 
         res.json({ success: true });
@@ -277,6 +289,73 @@ router.patch('/messages/:id/task-status', authMiddleware, async (req, res) => {
         }
 
         res.json(message);
+    } catch (err) {
+        res.status(500).json({ message: err.message });
+    }
+});
+
+// GET /api/internal-chat/pinned/:conversationId
+router.get('/pinned/:conversationId', authMiddleware, async (req, res) => {
+    try {
+        const conversation = await InternalConversation.findById(req.params.conversationId).select('pinnedMessageIds').lean();
+        if (!conversation) return res.status(404).json({ message: 'Conversation not found' });
+        const ids = Array.isArray(conversation.pinnedMessageIds) ? conversation.pinnedMessageIds : [];
+        if (ids.length === 0) return res.json([]);
+        const msgs = await InternalChatMessage.find({ _id: { $in: ids }, isUnsent: { $ne: true } }).lean();
+        const byId = new Map(msgs.map((m) => [String(m._id), m]));
+        res.json(ids.map((id) => byId.get(String(id))).filter(Boolean));
+    } catch (err) {
+        res.status(500).json({ message: err.message });
+    }
+});
+
+// PATCH /api/internal-chat/conversation/:conversationId/pin
+router.patch('/conversation/:conversationId/pin', authMiddleware, async (req, res) => {
+    try {
+        const username = req.headers['x-user-name'];
+        const { messageId, action = 'pin' } = req.body;
+        if (!messageId) return res.status(400).json({ message: 'messageId is required' });
+
+        const conversation = await InternalConversation.findById(req.params.conversationId);
+        if (!conversation) return res.status(404).json({ message: 'Conversation not found' });
+
+        const canPin = req.user.role === 'superadmin' ||
+            conversation.createdBy === username ||
+            (conversation.type === 'dm' && conversation.participants.includes(username));
+        if (!canPin) {
+            return res.status(403).json({ message: 'Only Superadmin or group creator can pin messages' });
+        }
+
+        let ids = Array.isArray(conversation.pinnedMessageIds) ? [...conversation.pinnedMessageIds] : [];
+        if (action === 'unpin') {
+            ids = ids.filter((id) => String(id) !== String(messageId));
+        } else {
+            if (!ids.includes(String(messageId))) {
+                ids.push(String(messageId));
+                if (ids.length > 3) ids = ids.slice(-3);
+            }
+        }
+        conversation.pinnedMessageIds = ids;
+        await conversation.save();
+
+        const msgs = ids.length > 0
+            ? await InternalChatMessage.find({ _id: { $in: ids }, isUnsent: { $ne: true } }).lean()
+            : [];
+        const byId = new Map(msgs.map((m) => [String(m._id), m]));
+        const pinnedMessages = ids.map((id) => byId.get(String(id))).filter(Boolean);
+
+        const io = req.app.get('socketio');
+        if (io) {
+            for (const participant of conversation.participants) {
+                io.to(`internal_user_${participant}`).emit('internal_pinned_updated', {
+                    conversationId: req.params.conversationId,
+                    pinnedMessageIds: ids,
+                    pinnedMessages,
+                });
+            }
+        }
+
+        res.json({ pinnedMessageIds: ids, pinnedMessages });
     } catch (err) {
         res.status(500).json({ message: err.message });
     }

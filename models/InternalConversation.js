@@ -23,6 +23,12 @@ const internalConversationSchema = new mongoose.Schema({
 
     // Per-user unread counts: { username: count }
     unreadCounts: { type: Map, of: Number, default: {} },
+
+    // Per-user last read timestamp: { username: Date }
+    lastReadAt: { type: Map, of: Date, default: {} },
+
+    // Pinned message IDs (max 3)
+    pinnedMessageIds: { type: [String], default: [] },
 }, { timestamps: true });
 
 internalConversationSchema.index({ participants: 1 });
