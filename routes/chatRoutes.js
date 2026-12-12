@@ -228,6 +228,69 @@ router.patch('/message/:messageId/unsend', authMiddleware, async (req, res) => {
     }
 });
 
+const ALLOWED_CHAT_REACTIONS = ['👍', '✅', '👀', '❤️'];
+
+// Toggle emoji reaction on a Live Chat message (Admin or Member)
+router.patch('/message/:messageId/react', async (req, res) => {
+    try {
+        const { emoji, actorId } = req.body;
+        if (!ALLOWED_CHAT_REACTIONS.includes(emoji)) {
+            return res.status(400).json({ success: false, message: 'Unsupported reaction emoji' });
+        }
+        const normalizedActor = typeof actorId === 'string' ? actorId.trim() : '';
+        if (!normalizedActor || (!normalizedActor.startsWith('agent:') && !normalizedActor.startsWith('member:'))) {
+            return res.status(400).json({ success: false, message: 'Valid actorId is required' });
+        }
+
+        const message = await ChatMessage.findById(req.params.messageId);
+        if (!message) {
+            return res.status(404).json({ success: false, message: 'Message not found' });
+        }
+        if (message.isUnsent) {
+            return res.status(400).json({ success: false, message: 'Cannot react to a deleted message' });
+        }
+        if (normalizedActor.startsWith('member:')) {
+            const memberPhone = normalizedActor.slice('member:'.length).trim();
+            if (!memberPhone || memberPhone !== String(message.phone)) {
+                return res.status(403).json({ success: false, message: 'Unauthorized' });
+            }
+        }
+
+        if (!message.reactions) message.reactions = new Map();
+        const currentActors = Array.isArray(message.reactions.get(emoji)) ? [...message.reactions.get(emoji)] : [];
+        const idx = currentActors.indexOf(normalizedActor);
+        if (idx >= 0) {
+            currentActors.splice(idx, 1);
+        } else {
+            currentActors.push(normalizedActor);
+        }
+        if (currentActors.length === 0) {
+            message.reactions.delete(emoji);
+        } else {
+            message.reactions.set(emoji, currentActors);
+        }
+        message.markModified('reactions');
+        await message.save();
+
+        const reactionsObj = message.reactions instanceof Map
+            ? Object.fromEntries(message.reactions.entries())
+            : (message.reactions || {});
+
+        const io = req.app.get('socketio');
+        if (io) {
+            io.to(message.phone).to('admin_agents').emit('message_reaction_updated', {
+                messageId: message._id,
+                phone: message.phone,
+                reactions: reactionsObj
+            });
+        }
+
+        res.json({ success: true, messageId: message._id, reactions: reactionsObj });
+    } catch (error) {
+        res.status(500).json({ success: false, error: error.message });
+    }
+});
+
 // Lightweight check: whether a teacher has browser push notifications enabled (for AdminChatConsole header)
 router.get('/teacher-push-status/:phone', authMiddleware, async (req, res) => {
     try {

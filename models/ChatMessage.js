@@ -9,7 +9,8 @@ const chatMessageSchema = new mongoose.Schema({
     text: { type: String, required: true },
     isRead: { type: Boolean, default: false },
     isUnsent: { type: Boolean, default: false },
-    deletedBy: { type: String, default: null }
+    deletedBy: { type: String, default: null },
+    reactions: { type: Map, of: [String], default: {} }
 }, { timestamps: true });
 
 // Performance indexes for scaling to 100+ concurrent chats
