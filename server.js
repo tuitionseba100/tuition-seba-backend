@@ -288,9 +288,17 @@ io.on('connection', (socket) => {
     socket.on('send_message', async (data) => {
         try {
             if (!data || typeof data.phone !== 'string' || !data.phone.trim() || typeof data.text !== 'string' || !data.text.trim()) return;
-            const { phone, premiumCode, sender, senderName } = data;
-            const text = data.text.slice(0, 4000);
+            const { phone, premiumCode, sender, senderName, replyTo } = data;
+            const text = Array.from(data.text).slice(0, 4000).join('');
             if (sender === 'agent' && !socket.user) return;
+
+            const safeReplyTo = replyTo && replyTo.messageId
+                ? {
+                    messageId: String(replyTo.messageId),
+                    senderName: String(replyTo.senderName || ''),
+                    text: Array.from(String(replyTo.text || '')).slice(0, 200).join('')
+                }
+                : undefined;
 
             // Save message & upsert session in parallel to halve delivery latency
             const newMessage = new ChatMessage({
@@ -299,7 +307,8 @@ io.on('connection', (socket) => {
                 sender,
                 senderName,
                 text,
-                isRead: sender === 'agent'
+                isRead: sender === 'agent',
+                ...(safeReplyTo ? { replyTo: safeReplyTo } : {})
             });
 
             const updateFields = {
@@ -549,7 +558,7 @@ io.on('connection', (socket) => {
                 ? {
                     messageId: String(replyTo.messageId),
                     senderName: String(replyTo.senderName || ''),
-                    text: String(replyTo.text || '').slice(0, 200),
+                    text: Array.from(String(replyTo.text || '')).slice(0, 200).join(''),
                 }
                 : undefined;
 

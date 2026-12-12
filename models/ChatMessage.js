@@ -10,6 +10,11 @@ const chatMessageSchema = new mongoose.Schema({
     isRead: { type: Boolean, default: false },
     isUnsent: { type: Boolean, default: false },
     deletedBy: { type: String, default: null },
+    replyTo: {
+        messageId: { type: String, default: '' },
+        senderName: { type: String, default: '' },
+        text: { type: String, default: '' }
+    },
     reactions: { type: Map, of: [String], default: {} }
 }, { timestamps: true });
 
