@@ -60,7 +60,7 @@ router.get('/unread-status', authMiddleware, async (req, res) => {
     try {
         const hasUnread = !!(await ChatSession.exists({
             unreadCount: { $gt: 0 },
-            lastSender: { $ne: 'agent' }
+            lastSender: 'member'
         }));
         res.json({ hasUnread });
     } catch (error) {
@@ -107,7 +107,7 @@ router.get('/sessions', authMiddleware, async (req, res) => {
 
         // Always include unread sessions (even if older than latest 100) without increasing payload limit
         const [unreadSessions, recentSessions] = await Promise.all([
-            ChatSession.find({ unreadCount: { $gt: 0 }, lastSender: { $ne: 'agent' } })
+            ChatSession.find({ unreadCount: { $gt: 0 }, lastSender: 'member' })
                 .select(fields)
                 .sort({ lastMessageAt: -1 })
                 .limit(50)
