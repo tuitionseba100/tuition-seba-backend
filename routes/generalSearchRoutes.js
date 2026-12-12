@@ -378,6 +378,14 @@ router.get('/record/:type/:id', async (req, res) => {
             payment: Payment,
             task: TaskData,
             tuitionApply: TuitionApply,
+            guardianApply: GuardianApply,
+            lead: Lead,
+            phone: Phone,
+            teacherPayment: TeacherPayment,
+            refund: RefundPayment,
+            serviceCharge: ServiceCharge,
+            bkash: BkashTransaction,
+            complaint: ComplaintSuggestion,
         };
         const Model = MODEL_MAP[type];
         if (!Model) {
