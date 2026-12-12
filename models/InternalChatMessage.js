@@ -25,6 +25,9 @@ const internalChatMessageSchema = new mongoose.Schema({
     // @mentions (array of usernames)
     mentions: { type: [String], default: [] },
 
+    // Emoji reactions: { "👍": ["user1", "user2"], "✅": ["user3"] }
+    reactions: { type: Map, of: [String], default: {} },
+
     isUnsent: { type: Boolean, default: false },
     deletedBy: { type: String, default: null },
 }, { timestamps: true });
