@@ -527,14 +527,23 @@ io.on('connection', (socket) => {
     });
 
     // Send an internal message (text or task card)
-    socket.on('send_internal_message', async (data) => {
+    socket.on('send_internal_message', async (data, ack) => {
+        const replyAck = (payload) => {
+            if (typeof ack === 'function') ack(payload);
+        };
         try {
-            if (!socket.user) return;
-            const { conversationId, senderId, senderName, text, type, taskData, replyTo, mentions } = data;
-            if (!conversationId || !senderId) return;
+            if (!socket.user) {
+                return replyAck({ ok: false, error: 'Session expired. Please reload or log in again.' });
+            }
+            const { conversationId, senderId, senderName, text, type, taskData, replyTo, mentions } = data || {};
+            if (!conversationId || !senderId) {
+                return replyAck({ ok: false, error: 'Missing conversationId or senderId.' });
+            }
 
             const isTask = type === 'task' && taskData;
-            if (!isTask && !text) return; // plain text must have content
+            if (!isTask && !text) {
+                return replyAck({ ok: false, error: 'Message text is required.' });
+            }
 
             const safeReplyTo = replyTo && replyTo.messageId
                 ? {
@@ -658,8 +667,10 @@ io.on('connection', (socket) => {
                     }
                 }
             }
+            replyAck({ ok: true, message: newMsg });
         } catch (err) {
             console.error('Socket send_internal_message error:', err);
+            replyAck({ ok: false, error: err.message || 'Failed to send message.' });
         }
     });
 

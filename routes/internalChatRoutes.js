@@ -189,6 +189,74 @@ router.get('/messages/:conversationId', authMiddleware, async (req, res) => {
     }
 });
 
+// POST /api/internal-chat/messages
+// REST fallback for sending an internal chat message when socket is disconnected
+router.post('/messages', authMiddleware, async (req, res) => {
+    try {
+        const { conversationId, senderId, senderName, text, replyTo } = req.body || {};
+        const effectiveSenderId = senderId || req.headers['x-user-name'] || req.user?.username;
+        const effectiveSenderName = senderName || effectiveSenderId;
+        const trimmed = typeof text === 'string' ? text.trim() : '';
+        if (!conversationId || !effectiveSenderId || !trimmed) {
+            return res.status(400).json({ message: 'conversationId, senderId, and text are required' });
+        }
+
+        const safeReplyTo = replyTo && replyTo.messageId
+            ? {
+                messageId: String(replyTo.messageId),
+                senderName: String(replyTo.senderName || ''),
+                text: String(replyTo.text || '').slice(0, 200),
+            }
+            : undefined;
+
+        const extractedMentions = new Set();
+        const regex = /@([a-zA-Z0-9_.-]+)/g;
+        let m;
+        while ((m = regex.exec(trimmed)) !== null) {
+            extractedMentions.add(m[1]);
+        }
+
+        const newMsg = new InternalChatMessage({
+            conversationId,
+            senderId: effectiveSenderId,
+            senderName: effectiveSenderName,
+            text: trimmed,
+            mentions: Array.from(extractedMentions),
+            ...(safeReplyTo ? { replyTo: safeReplyTo } : {}),
+        });
+        await newMsg.save();
+
+        const conversation = await InternalConversation.findById(conversationId);
+        if (conversation) {
+            conversation.lastMessage = trimmed;
+            conversation.lastSenderName = effectiveSenderName;
+            conversation.lastMessageAt = new Date();
+            if (!conversation.lastReadAt) conversation.lastReadAt = new Map();
+            conversation.lastReadAt.set(effectiveSenderId, new Date());
+            if (!conversation.unreadCounts) conversation.unreadCounts = new Map();
+            for (const participant of conversation.participants) {
+                if (participant !== effectiveSenderId) {
+                    const prev = conversation.unreadCounts.get(participant) || 0;
+                    conversation.unreadCounts.set(participant, prev + 1);
+                }
+            }
+            await conversation.save();
+
+            const io = req.app.get('socketio');
+            if (io) {
+                for (const participant of conversation.participants) {
+                    io.to(`internal_user_${participant}`).emit('receive_internal_message', newMsg);
+                    io.to(`internal_user_${participant}`).emit('internal_conversation_updated', conversation);
+                }
+            }
+        }
+
+        res.json(newMsg);
+    } catch (err) {
+        res.status(500).json({ message: err.message });
+    }
+});
+
 // POST /api/internal-chat/read/:conversationId
 // Mark all messages in a conversation as read for the current user (clear unread count)
 router.post('/read/:conversationId', authMiddleware, async (req, res) => {
