@@ -255,6 +255,69 @@ router.post('/teacher/unregister-token', teacherPushLimiter, async (req, res) =>
     }
 });
 
+// Fetch recent push notifications sent to a verified teacher (secured by HMAC chatToken)
+router.post('/teacher/history', teacherPushLimiter, async (req, res) => {
+    try {
+        const { phone, chatToken, limit } = req.body || {};
+        if (
+            typeof phone !== 'string' ||
+            typeof chatToken !== 'string' ||
+            !phone.trim() ||
+            !chatToken.trim()
+        ) {
+            return res.status(400).json({ message: 'Valid phone and chatToken are required' });
+        }
+
+        const cleanPhone = phone.trim();
+        if (!verifyChatToken(cleanPhone, chatToken.trim())) {
+            return res.status(403).json({ message: 'Access denied' });
+        }
+
+        const phoneFilter = buildPhoneMatchFilter(cleanPhone);
+        if (!phoneFilter) {
+            return res.status(400).json({ message: 'Invalid phone number' });
+        }
+
+        const teacher = await RegTeacher.findOne(
+            {
+                ...phoneFilter,
+                status: { $ne: 'suspended' },
+            },
+            '_id phone premiumCode'
+        ).lean();
+
+        if (!teacher) {
+            return res.status(404).json({ message: 'Teacher not found' });
+        }
+
+        const maxItems = Math.min(Math.max(parseInt(limit, 10) || 30, 1), 50);
+        const digits = cleanPhone.replace(/\D/g, '');
+        const last10 = digits.length >= 10 ? digits.slice(-10) : digits;
+
+        const targetOr = [{ teacherId: teacher._id }];
+        if (last10 && last10.length >= 10) {
+            const pattern = last10.split('').map((d) => d.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')).join('\\D*');
+            targetOr.push({ phone: new RegExp(pattern) });
+        }
+        if (teacher.premiumCode) {
+            targetOr.push({ premiumCode: new RegExp(`^${escapeRegex(teacher.premiumCode)}$`, 'i') });
+        }
+
+        const notifications = await PushLog.find({
+            status: 'sent',
+            $or: targetOr,
+        })
+            .sort({ createdAt: -1 })
+            .limit(maxItems)
+            .select('_id title body url sentBy createdAt')
+            .lean();
+
+        res.json({ success: true, notifications });
+    } catch (err) {
+        res.status(500).json({ message: 'Failed to load recent notifications' });
+    }
+});
+
 // Admin Push Dashboard: Browse & filter teachers with subscription status
 router.get('/teacher/list', authMiddleware, requirePushPermission, async (req, res) => {
     try {
