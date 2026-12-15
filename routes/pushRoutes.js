@@ -309,7 +309,7 @@ router.post('/teacher/history', teacherPushLimiter, async (req, res) => {
         })
             .sort({ createdAt: -1 })
             .limit(maxItems)
-            .select('_id title body url sentBy createdAt')
+            .select('_id title body url createdAt')
             .lean();
 
         res.json({ success: true, notifications });
