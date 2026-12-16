@@ -160,13 +160,13 @@ router.post('/read/:phone', authMiddleware, async (req, res) => {
                 { new: true }
             ).lean()
         ]);
-        
+
         const io = req.app.get('socketio');
         if (io) {
             io.to('admin_agents').emit('session_updated', updatedSession);
             io.to(req.params.phone).emit('messages_read', { phone: req.params.phone });
         }
-        
+
         res.json({ success: true });
     } catch (error) {
         res.status(500).json({ success: false, error: error.message });
@@ -181,10 +181,10 @@ router.delete('/session/:phone', authMiddleware, async (req, res) => {
         }
 
         const { phone } = req.params;
-        
+
         // Delete messages
         await ChatMessage.deleteMany({ phone });
-        
+
         // Delete session
         await ChatSession.deleteOne({ phone });
 
