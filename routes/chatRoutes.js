@@ -6,6 +6,7 @@ const ChatSession = require('../models/ChatSession');
 const jwt = require('jsonwebtoken');
 const { authMiddleware, JWT_SECRET } = require('../middleware/auth');
 const { generateChatToken, verifyChatToken } = require('../utils/chatToken');
+const { sendPushToChatAgents } = require('../utils/pushNotification');
 
 // Fetch past messages for a chat session (with pagination)
 // Auth: Admin JWT (Authorization header) OR chatToken query param from check-apply-possible
@@ -334,6 +335,94 @@ router.get('/teacher-push-status/:phone', authMiddleware, async (req, res) => {
         res.json({ subscribed: tokenCount > 0, tokenCount });
     } catch (error) {
         res.status(500).json({ subscribed: false, tokenCount: 0 });
+    }
+});
+
+// REST fallback for sending chat messages when Socket.IO is disconnected or slow
+router.post('/send', async (req, res) => {
+    try {
+        const { phone, premiumCode, sender = 'member', senderName, text: rawText, replyTo, chatToken } = req.body || {};
+        const cleanPhone = typeof phone === 'string' ? phone.trim() : '';
+        const cleanText = typeof rawText === 'string' ? Array.from(rawText.trim()).slice(0, 4000).join('') : '';
+
+        if (!cleanPhone || !cleanText) {
+            return res.status(400).json({ success: false, message: 'Phone and message text are required' });
+        }
+        if (!chatToken) {
+            return res.status(401).json({ success: false, message: 'Authentication required' });
+        }
+        if (!verifyChatToken(cleanPhone, chatToken)) {
+            return res.status(403).json({ success: false, message: 'Access denied' });
+        }
+
+        const safeSender = sender === 'bot' ? 'bot' : 'member';
+        const safeReplyTo = replyTo && replyTo.messageId
+            ? {
+                messageId: String(replyTo.messageId),
+                senderName: String(replyTo.senderName || ''),
+                text: Array.from(String(replyTo.text || '')).slice(0, 200).join(''),
+            }
+            : undefined;
+
+        const newMessage = new ChatMessage({
+            phone: cleanPhone,
+            premiumCode,
+            sender: safeSender,
+            senderName,
+            text: cleanText,
+            isRead: false,
+            ...(safeReplyTo ? { replyTo: safeReplyTo } : {}),
+        });
+
+        const updateFields = {
+            phone: cleanPhone,
+            lastMessage: cleanText,
+            lastSender: safeSender,
+            lastMessageAt: new Date(),
+            $inc: { unreadCount: safeSender === 'member' ? 1 : 0 },
+        };
+        if (safeSender === 'member') {
+            if (senderName) updateFields.name = senderName;
+            if (premiumCode) updateFields.premiumCode = premiumCode;
+        }
+
+        const [savedMessage, updatedSession] = await Promise.all([
+            newMessage.save(),
+            ChatSession.findOneAndUpdate(
+                { phone: cleanPhone },
+                updateFields,
+                { upsert: true, new: true, setDefaultsOnInsert: true }
+            ).lean(),
+        ]);
+
+        const savedObj = savedMessage.toObject();
+        const io = req.app.get('socketio');
+        if (io) {
+            io.to(cleanPhone).emit('receive_message', savedObj);
+            io.to('admin_agents').emit('session_updated', updatedSession);
+        }
+
+        if (safeSender === 'member') {
+            const titleLabel = senderName
+                ? `${senderName}${premiumCode ? ` (${premiumCode})` : ''}`
+                : (premiumCode || cleanPhone);
+            sendPushToChatAgents({
+                title: `Live Chat — ${titleLabel}`,
+                body: cleanText,
+                data: {
+                    type: 'live_chat',
+                    phone: String(cleanPhone),
+                    url: '/admin/chat',
+                },
+            }).catch((pushErr) => {
+                console.error('Live chat REST push error:', pushErr);
+            });
+        }
+
+        res.status(201).json({ success: true, message: savedObj });
+    } catch (error) {
+        console.error('REST /chat/send error:', error);
+        res.status(500).json({ success: false, message: error.message });
     }
 });
 
