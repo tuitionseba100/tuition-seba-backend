@@ -298,7 +298,7 @@ router.post('/teacher/history', teacherHistoryLimiter, async (req, res) => {
             return res.status(404).json({ message: 'Teacher not found' });
         }
 
-        const maxItems = Math.min(Math.max(parseInt(limit, 10) || 30, 1), 50);
+        const maxItems = Math.min(Math.max(parseInt(limit, 10) || 50, 1), 50);
         const digits = cleanPhone.replace(/\D/g, '');
         const last10 = digits.length >= 10 ? digits.slice(-10) : digits;
 
