@@ -704,8 +704,13 @@ router.post('/check-apply-possible', checkApplyLimiter, async (req, res) => {
         // Only return the fields the frontend needs — never expose NID, all phone numbers, bank details, etc.
         const safeTeacherData = {
             name: teacher.name || '',
+            gender: teacher.gender || '',
             phone: inputPhone,
+            premiumCode: teacher.premiumCode || '',
             currentArea: teacher.currentArea || '',
+            division: teacher.division || '',
+            district: teacher.district || '',
+            thana: teacher.thana || '',
             fullAddress: teacher.fullAddress || '',
             university: teacher.university || '',
             honorsUniversity: teacher.honorsUniversity || '',
@@ -714,6 +719,16 @@ router.post('/check-apply-possible', checkApplyLimiter, async (req, res) => {
             honorsDept: teacher.honorsDept || '',
             mastersDept: teacher.mastersDept || '',
             academicYear: teacher.academicYear || '',
+            medium: teacher.medium || '',
+            college: teacher.college || '',
+            hscGroup: teacher.hscGroup || '',
+            hscResult: teacher.hscResult || '',
+            school: teacher.school || '',
+            sscGroup: teacher.sscGroup || '',
+            sscResult: teacher.sscResult || '',
+            experience: teacher.experience || '',
+            favoriteSubject: teacher.favoriteSubject || '',
+            expectedTuitionAreas: teacher.expectedTuitionAreas || '',
             status: teacher.status || '',
         };
 
