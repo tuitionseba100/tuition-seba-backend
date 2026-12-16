@@ -82,6 +82,14 @@ const teacherPushLimiter = rateLimit({
     message: { message: 'Too many notification registration requests. Please try again later.' }
 });
 
+const teacherHistoryLimiter = rateLimit({
+    windowMs: 15 * 60 * 1000,
+    max: 120,
+    standardHeaders: true,
+    legacyHeaders: false,
+    message: { message: 'Too many notification history requests. Please try again later.' }
+});
+
 const buildPhoneMatchFilter = (phone) => {
     const digits = String(phone).replace(/\D/g, '');
     const last10 = digits.length >= 10 ? digits.slice(-10) : digits;
@@ -256,7 +264,7 @@ router.post('/teacher/unregister-token', teacherPushLimiter, async (req, res) =>
 });
 
 // Fetch recent push notifications sent to a verified teacher (secured by HMAC chatToken)
-router.post('/teacher/history', teacherPushLimiter, async (req, res) => {
+router.post('/teacher/history', teacherHistoryLimiter, async (req, res) => {
     try {
         const { phone, chatToken, limit } = req.body || {};
         if (
