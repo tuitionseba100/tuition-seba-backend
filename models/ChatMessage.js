@@ -22,5 +22,6 @@ const chatMessageSchema = new mongoose.Schema({
 chatMessageSchema.index({ phone: 1 });
 chatMessageSchema.index({ phone: 1, createdAt: 1 });
 chatMessageSchema.index({ phone: 1, sender: 1, isRead: 1 });
+chatMessageSchema.index({ sender: 1, createdAt: -1 });
 
 module.exports = chatDB.model('ChatMessage', chatMessageSchema);

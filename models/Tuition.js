@@ -86,6 +86,7 @@ tuitionSchema.pre('save', function (next) {
 });
 
 // Compound indexes for high-frequency queries
+tuitionSchema.index({ createdAt: -1 });
 tuitionSchema.index({ isPublish: 1, isSoftDelete: 1, _id: -1 });
 tuitionSchema.index({ status: 1, isSoftDelete: 1 });
 tuitionSchema.index({ nextUpdateDate: 1, isSoftDelete: 1 });

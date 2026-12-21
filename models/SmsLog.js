@@ -37,5 +37,8 @@ const smsLogSchema = new mongoose.Schema({
     }
 });
 
+smsLogSchema.index({ createdAt: -1 });
+smsLogSchema.index({ sentBy: 1, createdAt: -1 });
+
 const SmsLog = mongoose.model('SmsLog', smsLogSchema);
 module.exports = SmsLog;
