@@ -445,12 +445,7 @@ router.get('/employee-performance', authMiddleware, async (req, res) => {
                                 {
                                     $and: [
                                         { $eq: ['$module', 'TuitionApply'] },
-                                        {
-                                            $in: [
-                                                { $toLower: { $ifNull: ['$newStatus', ''] } },
-                                                ['selected', 'shortlisted']
-                                            ]
-                                        }
+                                        { $eq: [{ $toLower: { $ifNull: ['$newStatus', ''] } }, 'selected'] }
                                     ]
                                 },
                                 1,
@@ -464,12 +459,7 @@ router.get('/employee-performance', authMiddleware, async (req, res) => {
                                 {
                                     $and: [
                                         { $eq: ['$module', 'TuitionApply'] },
-                                        {
-                                            $in: [
-                                                { $toLower: { $ifNull: ['$newStatus', ''] } },
-                                                ['confirmed', 'approved']
-                                            ]
-                                        }
+                                        { $eq: [{ $toLower: { $ifNull: ['$newStatus', ''] } }, 'confirmed'] }
                                     ]
                                 },
                                 1,
@@ -699,7 +689,7 @@ router.get('/employee-performance', authMiddleware, async (req, res) => {
                                 {
                                     $and: [
                                         { $eq: ['$module', 'TuitionApply'] },
-                                        { $in: [{ $toLower: { $ifNull: ['$newStatus', ''] } }, ['confirmed', 'approved']] }
+                                        { $eq: [{ $toLower: { $ifNull: ['$newStatus', ''] } }, 'confirmed'] }
                                     ]
                                 },
                                 1,
@@ -713,7 +703,7 @@ router.get('/employee-performance', authMiddleware, async (req, res) => {
                                 {
                                     $and: [
                                         { $eq: ['$module', 'TuitionApply'] },
-                                        { $in: [{ $toLower: { $ifNull: ['$newStatus', ''] } }, ['selected', 'shortlisted']] }
+                                        { $eq: [{ $toLower: { $ifNull: ['$newStatus', ''] } }, 'selected'] }
                                     ]
                                 },
                                 1,
