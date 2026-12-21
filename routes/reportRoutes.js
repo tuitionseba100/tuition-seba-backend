@@ -453,34 +453,6 @@ router.get('/employee-performance', authMiddleware, async (req, res) => {
                             ]
                         }
                     },
-                    appliesConfirmed: {
-                        $sum: {
-                            $cond: [
-                                {
-                                    $and: [
-                                        { $eq: ['$module', 'TuitionApply'] },
-                                        { $eq: [{ $toLower: { $ifNull: ['$newStatus', ''] } }, 'confirmed'] }
-                                    ]
-                                },
-                                1,
-                                0
-                            ]
-                        }
-                    },
-                    tuitionsSelected: {
-                        $sum: {
-                            $cond: [
-                                {
-                                    $and: [
-                                        { $eq: ['$module', 'Tuition'] },
-                                        { $eq: [{ $toLower: { $ifNull: ['$newStatus', ''] } }, 'selected'] }
-                                    ]
-                                },
-                                1,
-                                0
-                            ]
-                        }
-                    },
                     tuitionsConfirmed: {
                         $sum: {
                             $cond: [
@@ -669,34 +641,6 @@ router.get('/employee-performance', authMiddleware, async (req, res) => {
                             ]
                         }
                     },
-                    tuitionsSelected: {
-                        $sum: {
-                            $cond: [
-                                {
-                                    $and: [
-                                        { $eq: ['$module', 'Tuition'] },
-                                        { $eq: [{ $toLower: { $ifNull: ['$newStatus', ''] } }, 'selected'] }
-                                    ]
-                                },
-                                1,
-                                0
-                            ]
-                        }
-                    },
-                    appliesConfirmed: {
-                        $sum: {
-                            $cond: [
-                                {
-                                    $and: [
-                                        { $eq: ['$module', 'TuitionApply'] },
-                                        { $eq: [{ $toLower: { $ifNull: ['$newStatus', ''] } }, 'confirmed'] }
-                                    ]
-                                },
-                                1,
-                                0
-                            ]
-                        }
-                    },
                     appliesSelected: {
                         $sum: {
                             $cond: [
@@ -781,9 +725,7 @@ router.get('/employee-performance', authMiddleware, async (req, res) => {
                     teachersVerified: 0,
                     appliesProcessed: 0,
                     appliesSelected: 0,
-                    appliesConfirmed: 0,
                     tuitionsCreated: 0,
-                    tuitionsSelected: 0,
                     tuitionsConfirmed: 0,
                     smsSent: 0,
                     chatReplies: 0,
@@ -829,8 +771,6 @@ router.get('/employee-performance', authMiddleware, async (req, res) => {
                 emp.teachersVerified = row.teachersVerified || 0;
                 emp.appliesProcessed = row.appliesProcessed || 0;
                 emp.appliesSelected = row.appliesSelected || 0;
-                emp.appliesConfirmed = row.appliesConfirmed || 0;
-                emp.tuitionsSelected = row.tuitionsSelected || 0;
                 emp.tuitionsConfirmed = row.tuitionsConfirmed || 0;
             }
         }
@@ -855,8 +795,6 @@ router.get('/employee-performance', authMiddleware, async (req, res) => {
                 hoursWorked: Number((emp.totalMinutes / 60).toFixed(1)),
                 score:
                     emp.tuitionsConfirmed * 10 +
-                    emp.tuitionsSelected * 5 +
-                    emp.appliesConfirmed * 6 +
                     emp.appliesSelected * 4 +
                     emp.teachersVerified * 5 +
                     emp.appliesProcessed * 1 +
@@ -877,8 +815,6 @@ router.get('/employee-performance', authMiddleware, async (req, res) => {
                 acc.totalActions += e.totalActions;
                 acc.tuitionsCreated += e.tuitionsCreated;
                 acc.tuitionsConfirmed += e.tuitionsConfirmed;
-                acc.tuitionsSelected += e.tuitionsSelected;
-                acc.appliesConfirmed += e.appliesConfirmed;
                 acc.appliesSelected += e.appliesSelected;
                 acc.teachersVerified += e.teachersVerified;
                 acc.appliesProcessed += e.appliesProcessed;
@@ -892,8 +828,6 @@ router.get('/employee-performance', authMiddleware, async (req, res) => {
                 totalActions: 0,
                 tuitionsCreated: 0,
                 tuitionsConfirmed: 0,
-                tuitionsSelected: 0,
-                appliesConfirmed: 0,
                 appliesSelected: 0,
                 teachersVerified: 0,
                 appliesProcessed: 0,
@@ -914,8 +848,6 @@ router.get('/employee-performance', authMiddleware, async (req, res) => {
                     actions: 0,
                     tuitionsCreated: 0,
                     tuitionsConfirmed: 0,
-                    tuitionsSelected: 0,
-                    appliesConfirmed: 0,
                     appliesSelected: 0,
                     teachersVerified: 0,
                     smsSent: 0,
@@ -966,8 +898,6 @@ router.get('/employee-performance', authMiddleware, async (req, res) => {
                 if (!row._id) continue;
                 const b = ensureBucket(row._id);
                 b.tuitionsConfirmed = row.tuitionsConfirmed || 0;
-                b.tuitionsSelected = row.tuitionsSelected || 0;
-                b.appliesConfirmed = row.appliesConfirmed || 0;
                 b.appliesSelected = row.appliesSelected || 0;
                 b.teachersVerified = row.teachersVerified || 0;
             }
