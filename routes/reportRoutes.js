@@ -1,6 +1,9 @@
 const express = require('express');
+const mongoose = require('mongoose');
 const router = express.Router();
 const Tuition = require('../models/Tuition');
+const TuitionApply = require('../models/TuitionApply');
+const Payment = require('../models/Payment');
 const Settings = require('../models/Settings');
 const Expense = require('../models/Expense');
 const Attendance = require('../models/Attendance');
@@ -12,9 +15,37 @@ const { authMiddleware } = require('../middleware/auth');
 
 // Lightweight in-memory TTL cache for employee performance report (prevents DB spikes)
 const empPerfCache = new Map();
+const gotTuitionDetailsCache = new Map();
 const EMP_PERF_CACHE_TTL_MS = 30 * 1000;
 const EMP_PERF_MAX_CACHE_KEYS = 40;
 const EXCLUDED_ACTORS = new Set(['', 'system', 'teacher', 'bot', 'bot-auto-comment', 'unknown', 'public']);
+const SELECTED_STATUS_VARIANTS = ['selected', 'Selected', 'SELECTED'];
+const IN_QUERY_BATCH_SIZE = 500;
+const MAX_SELECTED_EVENTS_MAIN = 10000;
+const MAX_SELECTED_EVENTS_DETAILS = 5000;
+const MAX_DETAIL_RESPONSE_ROWS = 500;
+
+const findInBatches = async (model, field, values, projection, maxTimeMS = 10000) => {
+    const out = [];
+    for (let i = 0; i < values.length; i += IN_QUERY_BATCH_SIZE) {
+        const chunk = values.slice(i, i + IN_QUERY_BATCH_SIZE);
+        const rows = await model
+            .find({ [field]: { $in: chunk } })
+            .select(projection)
+            .lean()
+            .maxTimeMS(maxTimeMS);
+        for (const r of rows) out.push(r);
+    }
+    return out;
+};
+
+const setBoundedCache = (cache, key, data) => {
+    if (cache.size >= EMP_PERF_MAX_CACHE_KEYS) {
+        const firstKey = cache.keys().next().value;
+        cache.delete(firstKey);
+    }
+    cache.set(key, { ts: Date.now(), data });
+};
 
 
 // GET /api/report/marketing
@@ -745,6 +776,26 @@ router.get('/employee-performance', authMiddleware, async (req, res) => {
             { $sort: { _id: 1 } }
         ]).option({ maxTimeMS: 10000 });
 
+        // 6b. Selected applies in this date range — uses { module: 1, newStatus: 1, timestamp: -1 } index directly + hard RAM cap
+        const selectedAppliesQuery = StatusHistory.aggregate([
+            {
+                $match: {
+                    module: 'TuitionApply',
+                    newStatus: { $in: SELECTED_STATUS_VARIANTS },
+                    timestamp: { $gte: start, $lte: end }
+                }
+            },
+            { $limit: MAX_SELECTED_EVENTS_MAIN },
+            {
+                $project: {
+                    changedBy: 1,
+                    resourceId: 1,
+                    tuitionCode: 1,
+                    bucket: { $dateToString: { format: dateFormat, date: '$timestamp', timezone: tz } }
+                }
+            }
+        ]).option({ maxTimeMS: 10000 });
+
         const [
             attRes,
             actRes,
@@ -757,7 +808,8 @@ router.get('/employee-performance', authMiddleware, async (req, res) => {
             smsTrendRes,
             chatTrendRes,
             actTrendRes,
-            statTrendRes
+            statTrendRes,
+            selectedAppliesRes
         ] = await Promise.allSettled([
             attendanceAgg,
             activityByUserAgg,
@@ -770,7 +822,8 @@ router.get('/employee-performance', authMiddleware, async (req, res) => {
             smsTrendAgg,
             chatTrendAgg,
             activityTrendAgg,
-            statusTrendAgg
+            statusTrendAgg,
+            selectedAppliesQuery
         ]);
 
         const empMap = new Map();
@@ -791,6 +844,7 @@ router.get('/employee-performance', authMiddleware, async (req, res) => {
                     teachersVerified: 0,
                     appliesProcessed: 0,
                     appliesSelected: 0,
+                    appliesGotTuition: 0,
                     tuitionsCreated: 0,
                     tuitionsConfirmed: 0,
                     tuitionsCancelled: 0,
@@ -859,6 +913,92 @@ router.get('/employee-performance', authMiddleware, async (req, res) => {
             }
         }
 
+        // Strict cohort conversion: applies selected in date range whose (tuitionCode + premiumCode) has a Payment record (any payment date)
+        const gotTuitionByBucket = new Map();
+        if (selectedAppliesRes.status === 'fulfilled' && selectedAppliesRes.value.length > 0) {
+            try {
+                const events = selectedAppliesRes.value;
+                const validApplyIds = Array.from(
+                    new Set(
+                        events
+                            .map((ev) => String(ev.resourceId || '').trim())
+                            .filter((id) => mongoose.Types.ObjectId.isValid(id))
+                    )
+                );
+
+                if (validApplyIds.length > 0) {
+                    const applies = await findInBatches(
+                        TuitionApply,
+                        '_id',
+                        validApplyIds,
+                        'tuitionCode premiumCode',
+                        10000
+                    );
+
+                    const applyById = new Map();
+                    const tuitionCodeSet = new Set();
+                    for (const a of applies) {
+                        const tc = String(a.tuitionCode || '').trim();
+                        const pc = String(a.premiumCode || '').trim();
+                        applyById.set(String(a._id), { tc, pc });
+                        if (tc && pc) tuitionCodeSet.add(tc);
+                    }
+
+                    const tuitionCodes = Array.from(tuitionCodeSet);
+                    if (tuitionCodes.length > 0) {
+                        // Batched lookup via existing tuitionCode index — NO date filter on Payment
+                        const payments = await findInBatches(
+                            Payment,
+                            'tuitionCode',
+                            tuitionCodes,
+                            'tuitionCode premiumCode',
+                            10000
+                        );
+
+                        const paymentPairSet = new Set();
+                        for (const p of payments) {
+                            const tc = normKey(p.tuitionCode);
+                            const pc = normKey(p.premiumCode);
+                            if (tc && pc) {
+                                paymentPairSet.add(`${tc}|${pc}`);
+                            }
+                        }
+
+                        const seenEmpApply = new Set();
+                        const seenBucketApply = new Set();
+                        for (const ev of events) {
+                            const actorKey = normKey(ev.changedBy);
+                            if (isExcluded(actorKey)) continue;
+                            const applyId = String(ev.resourceId || '').trim();
+                            const apply = applyById.get(applyId);
+                            if (!apply) continue;
+                            const tc = normKey(apply.tc);
+                            const pc = normKey(apply.pc);
+                            if (!tc || !pc) continue;
+                            if (!paymentPairSet.has(`${tc}|${pc}`)) continue;
+
+                            const empApplyKey = `${actorKey}|${applyId}`;
+                            if (!seenEmpApply.has(empApplyKey)) {
+                                seenEmpApply.add(empApplyKey);
+                                const emp = ensureEmp(actorKey, ev.changedBy);
+                                if (emp) emp.appliesGotTuition += 1;
+                            }
+
+                            if ((!filterUserClean || actorKey === filterUserClean) && ev.bucket) {
+                                const bucketApplyKey = `${ev.bucket}|${applyId}`;
+                                if (!seenBucketApply.has(bucketApplyKey)) {
+                                    seenBucketApply.add(bucketApplyKey);
+                                    gotTuitionByBucket.set(ev.bucket, (gotTuitionByBucket.get(ev.bucket) || 0) + 1);
+                                }
+                            }
+                        }
+                    }
+                }
+            } catch (convErr) {
+                console.error('apply conversion check failed:', convErr);
+            }
+        }
+
         const allEmployees = Array.from(empMap.values())
             .map((emp) => ({
                 ...emp,
@@ -888,6 +1028,7 @@ router.get('/employee-performance', authMiddleware, async (req, res) => {
                 acc.tuitionsCancelled += e.tuitionsCancelled;
                 acc.tuitionsSuspended += e.tuitionsSuspended;
                 acc.appliesSelected += e.appliesSelected;
+                acc.appliesGotTuition += e.appliesGotTuition;
                 acc.teachersVerified += e.teachersVerified;
                 acc.appliesProcessed += e.appliesProcessed;
                 acc.smsSent += e.smsSent;
@@ -903,6 +1044,7 @@ router.get('/employee-performance', authMiddleware, async (req, res) => {
                 tuitionsCancelled: 0,
                 tuitionsSuspended: 0,
                 appliesSelected: 0,
+                appliesGotTuition: 0,
                 teachersVerified: 0,
                 appliesProcessed: 0,
                 smsSent: 0,
@@ -925,6 +1067,7 @@ router.get('/employee-performance', authMiddleware, async (req, res) => {
                     tuitionsCancelled: 0,
                     tuitionsSuspended: 0,
                     appliesSelected: 0,
+                    appliesGotTuition: 0,
                     teachersVerified: 0,
                     smsSent: 0,
                     chatReplies: 0
@@ -980,6 +1123,9 @@ router.get('/employee-performance', authMiddleware, async (req, res) => {
                 b.teachersVerified = row.teachersVerified || 0;
             }
         }
+        for (const [bucket, count] of gotTuitionByBucket.entries()) {
+            ensureBucket(bucket).appliesGotTuition = count;
+        }
         const trend = Array.from(trendMap.values()).sort((a, b) => a.bucket.localeCompare(b.bucket));
 
         const payload = {
@@ -1004,6 +1150,207 @@ router.get('/employee-performance', authMiddleware, async (req, res) => {
     } catch (err) {
         console.error('Employee performance report error:', err);
         res.status(500).json({ success: false, message: 'Failed to generate employee performance report' });
+    }
+});
+
+// GET /api/report/employee-performance/got-tuition-details
+// Lazy drill-down endpoint returning matched TuitionApply + Payment rows for the exact same cohort as appliesGotTuition
+router.get('/employee-performance/got-tuition-details', authMiddleware, async (req, res) => {
+    try {
+        if (req.user?.role !== 'superadmin') {
+            return res.status(403).json({ success: false, message: 'Access denied. Superadmin only.' });
+        }
+
+        const { startDate, endDate, user = '' } = req.query;
+        const now = new Date();
+        const defaultStart = new Date(now.getFullYear(), now.getMonth(), 1);
+        const start = startDate ? new Date(`${startDate}T00:00:00.000+06:00`) : defaultStart;
+        const end = endDate ? new Date(`${endDate}T23:59:59.999+06:00`) : now;
+
+        if (Number.isNaN(start.getTime()) || Number.isNaN(end.getTime())) {
+            return res.status(400).json({ success: false, message: 'Invalid date range.' });
+        }
+        if (end < start) {
+            return res.status(400).json({ success: false, message: 'End date must be on or after start date.' });
+        }
+        const diffDays = (end.getTime() - start.getTime()) / (1000 * 60 * 60 * 24);
+        if (diffDays > 366) {
+            return res.status(400).json({ success: false, message: 'Date range cannot exceed 366 days.' });
+        }
+
+        const normKey = (val) => String(val || '').trim().toLowerCase();
+        const isExcluded = (val) => EXCLUDED_ACTORS.has(normKey(val));
+        const filterUserClean = normKey(user);
+        const cacheKey = `${startDate || ''}|${endDate || ''}|${filterUserClean}`;
+        const cached = gotTuitionDetailsCache.get(cacheKey);
+        if (cached && Date.now() - cached.ts < EMP_PERF_CACHE_TTL_MS) {
+            return res.json({ ...cached.data, cached: true });
+        }
+
+        const matchStage = {
+            module: 'TuitionApply',
+            newStatus: { $in: SELECTED_STATUS_VARIANTS },
+            timestamp: { $gte: start, $lte: end },
+            ...(filterUserClean
+                ? {
+                      changedBy: {
+                          $regex: `^\\s*${filterUserClean.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}\\s*$`,
+                          $options: 'i'
+                      }
+                  }
+                : {})
+        };
+
+        const events = await StatusHistory.find(matchStage)
+            .select('changedBy resourceId tuitionCode timestamp')
+            .sort({ timestamp: -1 })
+            .limit(MAX_SELECTED_EVENTS_DETAILS)
+            .lean()
+            .maxTimeMS(10000);
+
+        const filteredEvents = events.filter((ev) => !isExcluded(ev.changedBy));
+
+        const validApplyIds = Array.from(
+            new Set(
+                filteredEvents
+                    .map((ev) => String(ev.resourceId || '').trim())
+                    .filter((id) => mongoose.Types.ObjectId.isValid(id))
+            )
+        );
+
+        if (validApplyIds.length === 0) {
+            const emptyPayload = {
+                success: true,
+                items: [],
+                truncated: false,
+                summary: { totalMatched: 0, totalFee: 0, totalReceived: 0, totalDue: 0 }
+            };
+            setBoundedCache(gotTuitionDetailsCache, cacheKey, emptyPayload);
+            return res.json({ ...emptyPayload, cached: false });
+        }
+
+        const applies = await findInBatches(
+            TuitionApply,
+            '_id',
+            validApplyIds,
+            'tuitionCode premiumCode name phone status appliedAt',
+            10000
+        );
+
+        const applyById = new Map();
+        const tuitionCodeSet = new Set();
+        for (const a of applies) {
+            const tc = String(a.tuitionCode || '').trim();
+            const pc = String(a.premiumCode || '').trim();
+            applyById.set(String(a._id), a);
+            if (tc && pc) tuitionCodeSet.add(tc);
+        }
+
+        const tuitionCodes = Array.from(tuitionCodeSet);
+        if (tuitionCodes.length === 0) {
+            const emptyPayload = {
+                success: true,
+                items: [],
+                truncated: false,
+                summary: { totalMatched: 0, totalFee: 0, totalReceived: 0, totalDue: 0 }
+            };
+            setBoundedCache(gotTuitionDetailsCache, cacheKey, emptyPayload);
+            return res.json({ ...emptyPayload, cached: false });
+        }
+
+        // Strict match on (tuitionCode + premiumCode) — NO date filter on Payment, batched for DB safety
+        const payments = await findInBatches(
+            Payment,
+            'tuitionCode',
+            tuitionCodes,
+            'tuitionCode premiumCode tutorName tutorNumber paymentStatus tuitionSalary totalPaymentTk totalReceivedTk duePayment createdAt',
+            10000
+        );
+
+        const paymentByPair = new Map();
+        for (const p of payments) {
+            const tc = normKey(p.tuitionCode);
+            const pc = normKey(p.premiumCode);
+            if (tc && pc) {
+                const pairKey = `${tc}|${pc}`;
+                if (!paymentByPair.has(pairKey)) {
+                    paymentByPair.set(pairKey, p);
+                }
+            }
+        }
+
+        const toNum = (v) => {
+            const n = parseFloat(String(v || '0').replace(/[^0-9.-]/g, ''));
+            return Number.isFinite(n) ? n : 0;
+        };
+
+        const seenEmpApply = new Set();
+        const items = [];
+        let totalFee = 0;
+        let totalReceived = 0;
+        let totalDue = 0;
+
+        for (const ev of filteredEvents) {
+            const actorKey = normKey(ev.changedBy);
+            const applyId = String(ev.resourceId || '').trim();
+            const apply = applyById.get(applyId);
+            if (!apply) continue;
+
+            const tc = normKey(apply.tuitionCode);
+            const pc = normKey(apply.premiumCode);
+            if (!tc || !pc) continue;
+
+            const payment = paymentByPair.get(`${tc}|${pc}`);
+            if (!payment) continue;
+
+            const dedupeKey = `${actorKey}|${applyId}`;
+            if (seenEmpApply.has(dedupeKey)) continue;
+            seenEmpApply.add(dedupeKey);
+
+            const fee = toNum(payment.totalPaymentTk);
+            const received = toNum(payment.totalReceivedTk);
+            const due = toNum(payment.duePayment);
+
+            totalFee += fee;
+            totalReceived += received;
+            totalDue += due;
+
+            items.push({
+                applyId,
+                tuitionCode: String(apply.tuitionCode || '').trim(),
+                teacherCode: String(apply.premiumCode || '').trim(),
+                teacherName: apply.name || payment.tutorName || '-',
+                teacherPhone: apply.phone || payment.tutorNumber || '-',
+                applyStatus: apply.status || 'selected',
+                selectedBy: String(ev.changedBy || '').trim(),
+                selectedAt: ev.timestamp,
+                paymentId: String(payment._id),
+                paymentStatus: payment.paymentStatus || '-',
+                tuitionSalary: payment.tuitionSalary || '-',
+                totalPaymentTk: fee,
+                totalReceivedTk: received,
+                duePayment: due,
+                paymentCreatedAt: payment.createdAt || ''
+            });
+        }
+
+        const truncated = items.length > MAX_DETAIL_RESPONSE_ROWS;
+        const payload = {
+            success: true,
+            items: truncated ? items.slice(0, MAX_DETAIL_RESPONSE_ROWS) : items,
+            truncated,
+            summary: {
+                totalMatched: items.length,
+                totalFee: Number(totalFee.toFixed(2)),
+                totalReceived: Number(totalReceived.toFixed(2)),
+                totalDue: Number(totalDue.toFixed(2))
+            }
+        };
+        setBoundedCache(gotTuitionDetailsCache, cacheKey, payload);
+        res.json({ ...payload, cached: false });
+    } catch (err) {
+        console.error('Got tuition details error:', err);
+        res.status(500).json({ success: false, message: 'Failed to load matched apply & payment list' });
     }
 });
 
