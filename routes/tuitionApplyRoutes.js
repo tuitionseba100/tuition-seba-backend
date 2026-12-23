@@ -605,6 +605,55 @@ function normalizePhoneForSave(phone) {
     return digits;
 }
 
+const PHONE_FLAGS_CACHE_TTL_MS = 30 * 1000;
+let phoneFlagsCache = { ts: 0, map: new Map() };
+let phoneFlagsInflight = null;
+
+async function getPhoneFlagsForNumber(normalizedInputPhone) {
+    if (!normalizedInputPhone) {
+        return { isSpam: false, isBest: false, isExpress: false, isBanned: false };
+    }
+
+    const now = Date.now();
+    if (now - phoneFlagsCache.ts >= PHONE_FLAGS_CACHE_TTL_MS || phoneFlagsCache.map.size === 0) {
+        if (!phoneFlagsInflight) {
+            phoneFlagsInflight = Phone.find({ isActive: true })
+                .select('phone isBanned isSpam isExpress isBest')
+                .lean()
+                .then((phoneList) => {
+                    const nextMap = new Map();
+                    for (const entry of phoneList) {
+                        const flags = {
+                            isBanned: !!entry.isBanned,
+                            isSpam: !!entry.isSpam,
+                            isExpress: !entry.isSpam && !!entry.isExpress,
+                            isBest: !entry.isSpam && !entry.isExpress && !!entry.isBest,
+                        };
+                        const entryPhones = (entry.phone || '').split('/').map(p => normalizePhone(p));
+                        for (const ep of entryPhones) {
+                            if (ep && !nextMap.has(ep)) {
+                                nextMap.set(ep, flags);
+                            }
+                        }
+                    }
+                    phoneFlagsCache = { ts: Date.now(), map: nextMap };
+                    return nextMap;
+                })
+                .finally(() => {
+                    phoneFlagsInflight = null;
+                });
+        }
+        await phoneFlagsInflight;
+    }
+
+    return phoneFlagsCache.map.get(normalizedInputPhone) || {
+        isSpam: false,
+        isBest: false,
+        isExpress: false,
+        isBanned: false,
+    };
+}
+
 router.post('/add', async (req, res) => {
     const {
         premiumCode,
@@ -628,77 +677,23 @@ router.post('/add', async (req, res) => {
 
     try {
         const normalizedInputPhone = normalizePhone(phone);
-
-        const phoneList = await Phone.find({ isActive: true });
-
-        let isSpam = false;
-        let isBest = false;
-        let isExpress = false;
-        let isBanned = false;
-
-        for (const entry of phoneList) {
-            const entryPhones = (entry.phone || '').split('/').map(p => normalizePhone(p));
-
-            if (entryPhones.includes(normalizedInputPhone)) {
-                if (entry.isBanned) {
-                    isBanned = true;
-                }
-                if (entry.isSpam) {
-                    isSpam = true;
-                } else if (entry.isExpress) {
-                    isExpress = true;
-                } else if (entry.isBest) {
-                    isBest = true;
-                }
-                break;
-            }
-        }
-
         const normalizedInputPhoneForSave = normalizePhoneForSave(phone);
         const localTime = moment().utcOffset(6 * 60).format("YYYY-MM-DD HH:mm:ss");
 
-
-        // Fetch tuition status for automated feedback
-        let autoStatus = status || 'pending';
-        let autoCommentForTeacher = commentForTeacher;
-
-        try {
-            const tuition = await Tuition.findById(tuitionId);
-            if (tuition) {
-                const normalizedTuitionStatus = tuition.status?.toLowerCase();
-
-                if (normalizedTuitionStatus === 'confirm' || normalizedTuitionStatus === 'cancel' || normalizedTuitionStatus === 'suspended') {
-                    autoStatus = 'cancelled';
-                    if (normalizedTuitionStatus === 'cancel') {
-                        autoCommentForTeacher = 'টিউশনটি ক্যান্সেল করা হয়েছে, আমাদের এভেইলবল অন্য টিউশনগুলোতে এপ্লাই করুন।';
-                    } else if (normalizedTuitionStatus === 'confirm') {
-                        autoCommentForTeacher = 'আলহামদুলিল্লাহ, আমাদের একজন টিচার কনফার্ম হয়েছে। আমাদের এভেইলেবল টিউশনগুলো এপ্লাই করুন।';
-                    } else { // suspended
-                        autoCommentForTeacher = 'টিউশনটি সাসপেন্ড করা হয়েছে, আমাদের এভেইলবল অন্য টিউশনগুলোতে এপ্লাই করুন।';
-                    }
-                } else if (['demo class running', '1st demo class', '2nd demo class', 'given number', 'guardian meet'].includes(normalizedTuitionStatus)) {
-                    autoStatus = 'shortlisted';
-                    if (normalizedTuitionStatus === 'given number') {
-                        autoCommentForTeacher = 'টিউশনটির নাম্বার আমাদের একজন টিচারকে দেয়া হয়েছে। কোনো কারণে ওনার ক্যান্সেল হলে আমরা যোগাযোগ করবো আপনার সাথে। অন্য টিউশনগুলো এপ্লাই করুন।';
-                    } else if (['demo class running', '1st demo class', '2nd demo class'].includes(normalizedTuitionStatus)) {
-                        autoCommentForTeacher = 'আমাদের একজন টিচার ডেমো ক্লাস নিচ্ছে। কোনো কারণে ওনার ক্যান্সেল হলে আমরা যোগাযোগ করবো আপনার সাথে। অন্য টিউশনগুলো এপ্লাই করুন।';
-                    } else { // guardian meet
-                        autoCommentForTeacher = 'আমাদের একজন টিচার দেখা করতে যাবেন। কোনো কারণে ওনার ক্যান্সেল হলে আমরা যোগাযোগ করবো আপনার সাথে। অন্য টিউশনগুলো এপ্লাই করুন।';
-                    }
-                } else {
-                    autoStatus = 'pending';
-                    autoCommentForTeacher = 'টিউশনটি এভেইলেবল আছে। আপনার সিভি অভিভাবক এর কাছে পাঠানো হবে। অভিভাবক আপনার সিভি পছন্দ করলে আমরা দ্রুত সময়ের মধ্যে যোগাযোগ করবো। আমাদের অন্যান্য এভেইলেবল টিউশনগুলো দেখুন পছন্দ হলে এপ্লাই করুন।';
-                }
-            }
-        } catch (tErr) {
-            console.error('Error fetching tuition for auto feedback:', tErr);
-        }
-
-        // Check for duplicate application
-        const existingApply = await TuitionApply.findOne({
-            tuitionId,
-            $or: [{ phone: normalizedInputPhoneForSave }, { premiumCode: premiumCode }]
-        });
+        const [phoneFlags, existingApply, tuition, regTeacherDoc] = await Promise.all([
+            getPhoneFlagsForNumber(normalizedInputPhone),
+            TuitionApply.findOne({
+                tuitionId,
+                $or: [{ phone: normalizedInputPhoneForSave }, { premiumCode: premiumCode }]
+            }).select('_id').lean(),
+            Tuition.findById(tuitionId).select('status').lean().catch((tErr) => {
+                console.error('Error fetching tuition for auto feedback:', tErr);
+                return null;
+            }),
+            (!regTeacherStatus && premiumCode)
+                ? RegTeacher.findOne({ premiumCode }).select('status').lean()
+                : Promise.resolve(null),
+        ]);
 
         if (existingApply) {
             return res.status(400).json({
@@ -706,13 +701,40 @@ router.post('/add', async (req, res) => {
             });
         }
 
-        let finalRegTeacherStatus = regTeacherStatus;
-        if (!finalRegTeacherStatus && premiumCode) {
-            const t = await RegTeacher.findOne({ premiumCode }).lean();
-            if (t) {
-                finalRegTeacherStatus = t.status;
+        const { isSpam, isBest, isExpress, isBanned } = phoneFlags;
+
+        // Fetch tuition status for automated feedback
+        let autoStatus = status || 'pending';
+        let autoCommentForTeacher = commentForTeacher;
+
+        if (tuition) {
+            const normalizedTuitionStatus = tuition.status?.toLowerCase();
+
+            if (normalizedTuitionStatus === 'confirm' || normalizedTuitionStatus === 'cancel' || normalizedTuitionStatus === 'suspended') {
+                autoStatus = 'cancelled';
+                if (normalizedTuitionStatus === 'cancel') {
+                    autoCommentForTeacher = 'টিউশনটি ক্যান্সেল করা হয়েছে, আমাদের এভেইলবল অন্য টিউশনগুলোতে এপ্লাই করুন।';
+                } else if (normalizedTuitionStatus === 'confirm') {
+                    autoCommentForTeacher = 'আলহামদুলিল্লাহ, আমাদের একজন টিচার কনফার্ম হয়েছে। আমাদের এভেইলেবল টিউশনগুলো এপ্লাই করুন।';
+                } else { // suspended
+                    autoCommentForTeacher = 'টিউশনটি সাসপেন্ড করা হয়েছে, আমাদের এভেইলবল অন্য টিউশনগুলোতে এপ্লাই করুন।';
+                }
+            } else if (['demo class running', '1st demo class', '2nd demo class', 'given number', 'guardian meet'].includes(normalizedTuitionStatus)) {
+                autoStatus = 'shortlisted';
+                if (normalizedTuitionStatus === 'given number') {
+                    autoCommentForTeacher = 'টিউশনটির নাম্বার আমাদের একজন টিচারকে দেয়া হয়েছে। কোনো কারণে ওনার ক্যান্সেল হলে আমরা যোগাযোগ করবো আপনার সাথে। অন্য টিউশনগুলো এপ্লাই করুন।';
+                } else if (['demo class running', '1st demo class', '2nd demo class'].includes(normalizedTuitionStatus)) {
+                    autoCommentForTeacher = 'আমাদের একজন টিচার ডেমো ক্লাস নিচ্ছে। কোনো কারণে ওনার ক্যান্সেল হলে আমরা যোগাযোগ করবো আপনার সাথে। অন্য টিউশনগুলো এপ্লাই করুন।';
+                } else { // guardian meet
+                    autoCommentForTeacher = 'আমাদের একজন টিচার দেখা করতে যাবেন। কোনো কারণে ওনার ক্যান্সেল হলে আমরা যোগাযোগ করবো আপনার সাথে। অন্য টিউশনগুলো এপ্লাই করুন।';
+                }
+            } else {
+                autoStatus = 'pending';
+                autoCommentForTeacher = 'টিউশনটি এভেইলেবল আছে। আপনার সিভি অভিভাবক এর কাছে পাঠানো হবে। অভিভাবক আপনার সিভি পছন্দ করলে আমরা দ্রুত সময়ের মধ্যে যোগাযোগ করবো। আমাদের অন্যান্য এভেইলেবল টিউশনগুলো দেখুন পছন্দ হলে এপ্লাই করুন।';
             }
         }
+
+        const finalRegTeacherStatus = regTeacherStatus || (regTeacherDoc ? regTeacherDoc.status : '');
 
         let finalFollowUpDate = followUpDate || null;
         let finalFollowUpComment = followUpComment || '';
@@ -781,40 +803,23 @@ router.post('/add-web', applyLimiter, async (req, res) => {
 
     try {
         const normalizedInputPhone = normalizePhone(phone);
-
-        const phoneList = await Phone.find({ isActive: true });
-
-        let isSpam = false;
-        let isBest = false;
-        let isExpress = false;
-        let isBanned = false;
-
-        for (const entry of phoneList) {
-            const entryPhones = (entry.phone || '').split('/').map(p => normalizePhone(p));
-
-            if (entryPhones.includes(normalizedInputPhone)) {
-                if (entry.isBanned) {
-                    isBanned = true;
-                }
-                if (entry.isSpam) {
-                    isSpam = true;
-                } else if (entry.isExpress) {
-                    isExpress = true;
-                } else if (entry.isBest) {
-                    isBest = true;
-                }
-                break;
-            }
-        }
-
         const normalizedInputPhoneForSave = normalizePhoneForSave(phone);
         const localTime = moment().utcOffset(6 * 60).format("YYYY-MM-DD HH:mm:ss");
 
-        // Check for duplicate application
-        const existingApply = await TuitionApply.findOne({
-            tuitionId,
-            $or: [{ phone: normalizedInputPhoneForSave }, { premiumCode: premiumCode }]
-        });
+        const [phoneFlags, existingApply, tuition, regTeacherDoc] = await Promise.all([
+            getPhoneFlagsForNumber(normalizedInputPhone),
+            TuitionApply.findOne({
+                tuitionId,
+                $or: [{ phone: normalizedInputPhoneForSave }, { premiumCode: premiumCode }]
+            }).select('_id').lean(),
+            Tuition.findById(tuitionId).select('status').lean().catch((tErr) => {
+                console.error('Error fetching tuition for auto feedback:', tErr);
+                return null;
+            }),
+            (!regTeacherStatus && premiumCode)
+                ? RegTeacher.findOne({ premiumCode }).select('status').lean()
+                : Promise.resolve(null),
+        ]);
 
         if (existingApply) {
             return res.status(400).json({
@@ -822,40 +827,37 @@ router.post('/add-web', applyLimiter, async (req, res) => {
             });
         }
 
+        const { isSpam, isBest, isExpress, isBanned } = phoneFlags;
+
         // Fetch tuition status for automated feedback
         let autoStatus = status || 'pending';
         let autoCommentForTeacher = commentForTeacher;
 
-        try {
-            const tuition = await Tuition.findById(tuitionId);
-            if (tuition) {
-                const normalizedTuitionStatus = tuition.status?.toLowerCase();
+        if (tuition) {
+            const normalizedTuitionStatus = tuition.status?.toLowerCase();
 
-                if (normalizedTuitionStatus === 'confirm' || normalizedTuitionStatus === 'cancel' || normalizedTuitionStatus === 'suspended') {
-                    autoStatus = 'cancelled';
-                    if (normalizedTuitionStatus === 'cancel') {
-                        autoCommentForTeacher = 'টিউশনটি ক্যান্সেল করা হয়েছে, আমাদের এভেইলবল অন্য টিউশনগুলোতে এপ্লাই করুন।';
-                    } else if (normalizedTuitionStatus === 'confirm') {
-                        autoCommentForTeacher = 'আলহামদুলিল্লাহ, আমাদের একজন টিচার কনফার্ম হয়েছে। আমাদের এভেইলেবল টিউশনগুলো এপ্লাই করুন।';
-                    } else { // suspended
-                        autoCommentForTeacher = 'টিউশনটি সাসপেন্ড করা হয়েছে, আমাদের এভেইলবল অন্য টিউশনগুলোতে এপ্লাই করুন।';
-                    }
-                } else if (['demo class running', '1st demo class', '2nd demo class', 'given number', 'guardian meet'].includes(normalizedTuitionStatus)) {
-                    autoStatus = 'shortlisted';
-                    if (normalizedTuitionStatus === 'given number') {
-                        autoCommentForTeacher = 'টিউশনটির নাম্বার আমাদের একজন টিচারকে দেয়া হয়েছে। কোনো কারণে ওনার ক্যান্সেল হলে আমরা যোগাযোগ করবো আপনার সাথে। অন্য টিউশনগুলো এপ্লাই করুন।';
-                    } else if (['demo class running', '1st demo class', '2nd demo class'].includes(normalizedTuitionStatus)) {
-                        autoCommentForTeacher = 'আমাদের একজন টিচার ডেমো ক্লাস নিচ্ছে। কোনো কারণে ওনার ক্যান্সেল হলে আমরা যোগাযোগ করবো আপনার সাথে। অন্য টিউশনগুলো এপ্লাই করুন।';
-                    } else { // guardian meet
-                        autoCommentForTeacher = 'আমাদের একজন টিচার দেখা করতে যাবেন। কোনো কারণে ওনার ক্যান্সেল হলে আমরা যোগাযোগ করবো আপনার সাথে। অন্য টিউশনগুলো এপ্লাই করুন।';
-                    }
-                } else {
-                    autoStatus = 'pending';
-                    autoCommentForTeacher = 'টিউশনটি এভেইলেবল আছে। আপনার সিভি অভিভাবক এর কাছে পাঠানো হবে। অভিভাবক আপনার সিভি পছন্দ করলে আমরা দ্রুত সময়ের মধ্যে যোগাযোগ করবো। আমাদের অন্যান্য এভেইলেবল টিউশনগুলো দেখুন পছন্দ হলে এপ্লাই করুন।';
+            if (normalizedTuitionStatus === 'confirm' || normalizedTuitionStatus === 'cancel' || normalizedTuitionStatus === 'suspended') {
+                autoStatus = 'cancelled';
+                if (normalizedTuitionStatus === 'cancel') {
+                    autoCommentForTeacher = 'টিউশনটি ক্যান্সেল করা হয়েছে, আমাদের এভেইলবল অন্য টিউশনগুলোতে এপ্লাই করুন।';
+                } else if (normalizedTuitionStatus === 'confirm') {
+                    autoCommentForTeacher = 'আলহামদুলিল্লাহ, আমাদের একজন টিচার কনফার্ম হয়েছে। আমাদের এভেইলেবল টিউশনগুলো এপ্লাই করুন।';
+                } else { // suspended
+                    autoCommentForTeacher = 'টিউশনটি সাসপেন্ড করা হয়েছে, আমাদের এভেইলবল অন্য টিউশনগুলোতে এপ্লাই করুন।';
                 }
+            } else if (['demo class running', '1st demo class', '2nd demo class', 'given number', 'guardian meet'].includes(normalizedTuitionStatus)) {
+                autoStatus = 'shortlisted';
+                if (normalizedTuitionStatus === 'given number') {
+                    autoCommentForTeacher = 'টিউশনটির নাম্বার আমাদের একজন টিচারকে দেয়া হয়েছে। কোনো কারণে ওনার ক্যান্সেল হলে আমরা যোগাযোগ করবো আপনার সাথে। অন্য টিউশনগুলো এপ্লাই করুন।';
+                } else if (['demo class running', '1st demo class', '2nd demo class'].includes(normalizedTuitionStatus)) {
+                    autoCommentForTeacher = 'আমাদের একজন টিচার ডেমো ক্লাস নিচ্ছে। কোনো কারণে ওনার ক্যান্সেল হলে আমরা যোগাযোগ করবো আপনার সাথে। অন্য টিউশনগুলো এপ্লাই করুন।';
+                } else { // guardian meet
+                    autoCommentForTeacher = 'আমাদের একজন টিচার দেখা করতে যাবেন। কোনো কারণে ওনার ক্যান্সেল হলে আমরা যোগাযোগ করবো আপনার সাথে। অন্য টিউশনগুলো এপ্লাই করুন।';
+                }
+            } else {
+                autoStatus = 'pending';
+                autoCommentForTeacher = 'টিউশনটি এভেইলেবল আছে। আপনার সিভি অভিভাবক এর কাছে পাঠানো হবে। অভিভাবক আপনার সিভি পছন্দ করলে আমরা দ্রুত সময়ের মধ্যে যোগাযোগ করবো। আমাদের অন্যান্য এভেইলেবল টিউশনগুলো দেখুন পছন্দ হলে এপ্লাই করুন।';
             }
-        } catch (tErr) {
-            console.error('Error fetching tuition for auto feedback:', tErr);
         }
 
         if (status && status.toLowerCase() === 'cv sent') {
@@ -870,13 +872,7 @@ router.post('/add-web', applyLimiter, async (req, res) => {
             autoCommentForTeacher = 'আপনি এই টিউশনটি নিতে পারবেন না বলে জানিয়েছেন। ভবিষ্যতে কোনো টিউশনে আবেদন করার আগে বেতন, সময়, লোকেশনসহ অন্যান্য বিষয় ভালোভাবে যাচাই করে নিশ্চিত হয়ে আবেদন করার অনুরোধ রইল। কোনো বিষয়ে পরিবর্তন বা আলোচনা প্রয়োজন হলে অনুগ্রহ করে কমেন্টস-এ উল্লেখ করবেন। অভিভাবক আপনার সিভি পছন্দ করার পর যেন আপনার পক্ষ থেকে টিউশনটি বাতিল করার প্রয়োজন না হয়, সেদিকে বিশেষভাবে খেয়াল রাখবেন। আপনার সহযোগিতা কামনা করছি। ধন্যবাদ।';
         }
 
-        let finalRegTeacherStatus = regTeacherStatus;
-        if (!finalRegTeacherStatus && premiumCode) {
-            const t = await RegTeacher.findOne({ premiumCode }).lean();
-            if (t) {
-                finalRegTeacherStatus = t.status;
-            }
-        }
+        const finalRegTeacherStatus = regTeacherStatus || (regTeacherDoc ? regTeacherDoc.status : '');
 
         const newApply = new TuitionApply({
             premiumCode,
