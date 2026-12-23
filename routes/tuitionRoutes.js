@@ -2124,10 +2124,22 @@ router.get('/:id/match-teachers', authMiddleware, async (req, res) => {
             }
         }
 
+        const subscription = typeof req.query.subscription === 'string' ? req.query.subscription.trim() : 'all';
+        if (subscription === 'subscribed') {
+            andFilters.push({ fcmTokens: { $exists: true, $ne: [] } });
+        } else if (subscription === 'unsubscribed') {
+            andFilters.push({
+                $or: [
+                    { fcmTokens: { $exists: false } },
+                    { fcmTokens: { $size: 0 } }
+                ]
+            });
+        }
+
         const filter = andFilters.length > 0 ? { $and: andFilters } : {};
 
         const teachers = await RegTeacher.find(filter)
-            .select('name gender phone currentArea expectedTuitionAreas university department academicYear status premiumCode uniCode')
+            .select('name gender phone currentArea expectedTuitionAreas university department academicYear status premiumCode uniCode fcmTokens')
             .sort({ rating: -1, createdAt: -1 })
             .limit(2000)
             .lean();
@@ -2144,6 +2156,7 @@ router.get('/:id/match-teachers', authMiddleware, async (req, res) => {
         const teachersWithApplyStatus = teachers.map(teacher => {
             const cleanPhone = teacher.phone ? teacher.phone.trim() : '';
             const cleanCode = teacher.premiumCode ? teacher.premiumCode.trim() : '';
+            const tokenCount = Array.isArray(teacher.fcmTokens) ? teacher.fcmTokens.length : 0;
 
             let applicationStatus = null;
             if (cleanPhone && phoneAppMap.has(cleanPhone)) {
@@ -2152,8 +2165,11 @@ router.get('/:id/match-teachers', authMiddleware, async (req, res) => {
                 applicationStatus = codeAppMap.get(cleanCode);
             }
 
+            const { fcmTokens, ...teacherSafe } = teacher;
             return {
-                ...teacher,
+                ...teacherSafe,
+                tokenCount,
+                isSubscribed: tokenCount > 0,
                 hasApplied: applicationStatus !== null,
                 applicationStatus
             };
