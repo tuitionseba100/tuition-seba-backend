@@ -81,7 +81,10 @@ router.get('/pourosova-unions', async (req, res) => {
         const filter = {};
         if (division) filter.division = division;
         if (district) filter.district = district;
-        if (targetUpazila) filter.upazila_thana = targetUpazila;
+        if (targetUpazila) {
+            const upazilaList = String(targetUpazila).split(',').map((s) => s.trim()).filter(Boolean);
+            filter.upazila_thana = upazilaList.length > 1 ? { $in: upazilaList } : upazilaList[0];
+        }
 
         const units = await Location.find(filter)
             .select('division district upazila_thana pourosova_union_ward type areas isActive')
