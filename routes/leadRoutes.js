@@ -3,6 +3,7 @@ const Lead = require('../models/Lead');
 const router = express.Router();
 const moment = require('moment-timezone');
 const { authMiddleware } = require('../middleware/auth');
+const { logActivity, getDifferences } = require('../utils/activityLogger');
 
 
 function escapeRegex(str) {
@@ -139,6 +140,14 @@ router.post('/add', authMiddleware, async (req, res) => {
         });
 
         await newLead.save();
+        await logActivity(
+            req,
+            'Create',
+            'Lead',
+            newLead._id,
+            { after: newLead.toObject(), importantFields: { phone: newLead.phone, name: newLead.name } },
+            req.headers['x-user-name'] || req.user?.username || req.user?.name || req.body.createdBy || null
+        );
         res.status(201).json(newLead);
 
     } catch (err) {
@@ -148,6 +157,9 @@ router.post('/add', authMiddleware, async (req, res) => {
 
 router.put('/edit/:id', authMiddleware, async (req, res) => {
     try {
+        const oldLead = await Lead.findById(req.params.id).lean();
+        if (!oldLead) return res.status(404).json({ message: 'Lead not found' });
+
         const { createdBy, ...updateData } = req.body;
         const updated = await Lead.findByIdAndUpdate(
             req.params.id,
@@ -158,6 +170,17 @@ router.put('/edit/:id', authMiddleware, async (req, res) => {
             { new: true }
         );
 
+        if (updated) {
+            const diff = getDifferences(oldLead, updated.toObject());
+            await logActivity(
+                req,
+                'Edit',
+                'Lead',
+                updated._id,
+                { ...diff, importantFields: { phone: updated.phone, name: updated.name } },
+                req.headers['x-user-name'] || req.user?.username || req.user?.name || req.body.updatedBy || null
+            );
+        }
         res.json(updated);
 
     } catch (err) {
@@ -177,7 +200,18 @@ router.get('/:id', authMiddleware, async (req, res) => {
 
 router.delete('/delete/:id', authMiddleware, async (req, res) => {
     try {
+        const leadToDelete = await Lead.findById(req.params.id).lean();
+        if (!leadToDelete) return res.status(404).json({ message: 'Lead not found' });
+
         await Lead.findByIdAndDelete(req.params.id);
+        await logActivity(
+            req,
+            'Delete',
+            'Lead',
+            req.params.id,
+            { importantFields: { phone: leadToDelete.phone, name: leadToDelete.name } },
+            req.headers['x-user-name'] || req.user?.username || req.user?.name || null
+        );
         res.status(204).send();
     } catch (err) {
         res.status(500).json({ message: err.message });

@@ -3,6 +3,7 @@ const Phone = require('../models/Phone');
 const router = express.Router();
 const moment = require('moment-timezone');
 const { authMiddleware, superadminOnly } = require('../middleware/auth');
+const { logActivity, getDifferences } = require('../utils/activityLogger');
 
 // Protect all phone management endpoints with authentication
 router.use(authMiddleware);
@@ -139,6 +140,14 @@ router.post('/add', async (req, res) => {
         const localTime = moment().utcOffset(6 * 60).format("YYYY-MM-DD HH:mm:ss");
         const newPhone = new Phone({ phone: normalizedPhone, note, isActive, isBest, isSpam, isExpress, isBestGuardian, isBanned, createdBy, lastFollowUpDate, lastFollowUpComment, nextFollowUpDate, nextFollowUpComment, createdAt: localTime });
         await newPhone.save();
+        await logActivity(
+            req,
+            'Create',
+            'Phone',
+            newPhone._id,
+            { after: newPhone.toObject(), importantFields: { phone: newPhone.phone } },
+            req.headers['x-user-name'] || req.user?.username || req.user?.name || createdBy || null
+        );
         res.status(201).json(newPhone);
     } catch (err) {
         res.status(500).json({ message: err.message });
@@ -186,7 +195,21 @@ router.put('/edit/:id', async (req, res) => {
             normalizedPhone = inputNumbers.join('/');
         }
 
+        const oldPhone = await Phone.findById(req.params.id).lean();
+        if (!oldPhone) return res.status(404).json({ message: 'Phone record not found' });
+
         const updatedData = await Phone.findByIdAndUpdate(req.params.id, { ...req.body, ...(phone ? { phone: normalizedPhone } : {}) }, { new: true });
+        if (updatedData) {
+            const diff = getDifferences(oldPhone, updatedData.toObject());
+            await logActivity(
+                req,
+                'Edit',
+                'Phone',
+                updatedData._id,
+                { ...diff, importantFields: { phone: updatedData.phone } },
+                req.headers['x-user-name'] || req.user?.username || req.user?.name || req.body.updatedBy || null
+            );
+        }
         res.json(updatedData);
     } catch (err) {
         res.status(500).json({ message: err.message });
@@ -195,7 +218,18 @@ router.put('/edit/:id', async (req, res) => {
 
 router.delete('/delete/:id', authMiddleware, superadminOnly, async (req, res) => {
     try {
+        const phoneToDelete = await Phone.findById(req.params.id).lean();
+        if (!phoneToDelete) return res.status(404).json({ message: 'Phone record not found' });
+
         await Phone.findByIdAndDelete(req.params.id);
+        await logActivity(
+            req,
+            'Delete',
+            'Phone',
+            req.params.id,
+            { importantFields: { phone: phoneToDelete.phone } },
+            req.headers['x-user-name'] || req.user?.username || req.user?.name || null
+        );
         res.status(204).send();
     } catch (err) {
         res.status(500).json({ message: err.message });

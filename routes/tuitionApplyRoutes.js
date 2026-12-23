@@ -5,6 +5,7 @@ const TuitionApply = require('../models/TuitionApply');
 const Payment = require('../models/Payment');
 const ServiceCharge = require('../models/ServiceCharge');
 const { logStatusChange } = require('../utils/statusLogger');
+const { logActivity, getDifferences } = require('../utils/activityLogger');
 const router = express.Router();
 const moment = require('moment-timezone');
 const RegTeacher = require('../models/RegTeacher');
@@ -777,6 +778,21 @@ router.post('/add', async (req, res) => {
         });
 
         await newApply.save();
+        const adminActor =
+            req.headers['x-user-name'] ||
+            req.user?.username ||
+            req.user?.name ||
+            (req.body.createdBy && String(req.body.createdBy).trim().toLowerCase() !== 'teacher' ? req.body.createdBy : null);
+        if (adminActor) {
+            await logActivity(
+                req,
+                'Create',
+                'TuitionApply',
+                newApply._id,
+                { after: newApply.toObject(), importantFields: { tuitionCode: newApply.tuitionCode, premiumCode: newApply.premiumCode, phone: newApply.phone } },
+                adminActor
+            );
+        }
         res.status(201).json(newApply);
     } catch (err) {
         res.status(500).json({ message: err.message });
@@ -898,6 +914,21 @@ router.post('/add-web', applyLimiter, async (req, res) => {
         });
 
         await newApply.save();
+        const adminActor =
+            req.headers['x-user-name'] ||
+            req.user?.username ||
+            req.user?.name ||
+            (req.body.createdBy && String(req.body.createdBy).trim().toLowerCase() !== 'teacher' ? req.body.createdBy : null);
+        if (adminActor) {
+            await logActivity(
+                req,
+                'Create',
+                'TuitionApply',
+                newApply._id,
+                { after: newApply.toObject(), importantFields: { tuitionCode: newApply.tuitionCode, premiumCode: newApply.premiumCode, phone: newApply.phone } },
+                adminActor
+            );
+        }
         res.status(201).json(newApply);
     } catch (err) {
         res.status(500).json({ message: err.message });
@@ -1017,6 +1048,7 @@ router.put('/toggle-cv-sent/:id', authMiddleware, async (req, res) => {
             return res.status(404).json({ message: 'Tuition application record not found' });
         }
 
+        const oldIsCvSent = apply.isCvSent;
         if (typeof req.body.isCvSent === 'boolean') {
             apply.isCvSent = req.body.isCvSent;
         } else {
@@ -1024,6 +1056,18 @@ router.put('/toggle-cv-sent/:id', authMiddleware, async (req, res) => {
         }
 
         await apply.save();
+        await logActivity(
+            req,
+            'Edit',
+            'TuitionApply',
+            apply._id,
+            {
+                before: { isCvSent: oldIsCvSent },
+                after: { isCvSent: apply.isCvSent },
+                importantFields: { tuitionCode: apply.tuitionCode, premiumCode: apply.premiumCode }
+            },
+            req.headers['x-user-name'] || req.user?.username || req.user?.name || null
+        );
         res.json({ success: true, isCvSent: apply.isCvSent, record: apply });
     } catch (err) {
         console.error('Error toggling isCvSent:', err);
@@ -1110,6 +1154,18 @@ router.put('/edit/:id', authMiddleware, async (req, res) => {
             await logStatusChange(req, 'TuitionApply', updatedData._id, oldApply.status, req.body.status, updatedData.tuitionCode || null);
         }
 
+        if (updatedData) {
+            const diff = getDifferences(oldApply.toObject(), updatedData.toObject());
+            await logActivity(
+                req,
+                'Edit',
+                'TuitionApply',
+                updatedData._id,
+                { ...diff, importantFields: { tuitionCode: updatedData.tuitionCode, premiumCode: updatedData.premiumCode, phone: updatedData.phone } },
+                req.headers['x-user-name'] || req.user?.username || req.user?.name || req.body.updatedBy || null
+            );
+        }
+
         res.json(updatedData);
     } catch (err) {
         res.status(500).json({ message: err.message });
@@ -1118,7 +1174,18 @@ router.put('/edit/:id', authMiddleware, async (req, res) => {
 
 router.delete('/delete/:id', authMiddleware, async (req, res) => {
     try {
+        const applyToDelete = await TuitionApply.findById(req.params.id).lean();
+        if (!applyToDelete) return res.status(404).json({ message: 'Record not found' });
+
         await TuitionApply.findByIdAndDelete(req.params.id);
+        await logActivity(
+            req,
+            'Delete',
+            'TuitionApply',
+            req.params.id,
+            { importantFields: { tuitionCode: applyToDelete.tuitionCode, premiumCode: applyToDelete.premiumCode, phone: applyToDelete.phone } },
+            req.headers['x-user-name'] || req.user?.username || req.user?.name || null
+        );
         res.status(204).send();
     } catch (err) {
         res.status(500).json({ message: err.message });

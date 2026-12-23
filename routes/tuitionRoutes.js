@@ -2102,6 +2102,9 @@ router.get('/:id/match-teachers', authMiddleware, async (req, res) => {
             });
         }
 
+        // Always exclude suspended teachers
+        andFilters.push({ status: { $ne: 'suspended' } });
+
         // Apply filters from query params
         if (req.query.status && req.query.status !== 'all') {
             const statuses = Array.isArray(req.query.status)

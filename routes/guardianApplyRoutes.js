@@ -6,6 +6,7 @@ const moment = require('moment-timezone');
 const router = express.Router();
 const rateLimit = require('express-rate-limit');
 const { authMiddleware, superadminOnly } = require('../middleware/auth');
+const { logActivity, getDifferences } = require('../utils/activityLogger');
 
 // Rate limit for public submissions — bypass for authenticated staff/admin users
 const submitLimiter = rateLimit({
@@ -311,6 +312,14 @@ router.post('/add', submitLimiter, async (req, res) => {
         });
 
         await newData.save();
+        await logActivity(
+            req,
+            'Create',
+            'GuardianApply',
+            newData._id,
+            { after: newData.toObject(), importantFields: { phone: newData.phone, name: newData.name } },
+            req.headers['x-user-name'] || req.user?.username || req.user?.name || createdBy || null
+        );
         res.status(201).json(newData);
     } catch (err) {
         res.status(500).json({ message: err.message });
@@ -320,6 +329,9 @@ router.post('/add', submitLimiter, async (req, res) => {
 
 router.put('/edit/:id', authMiddleware, async (req, res) => {
     try {
+        const oldData = await GuardianApply.findById(req.params.id).lean();
+        if (!oldData) return res.status(404).json({ message: "Record not found" });
+
         let updatePayload = { ...req.body };
 
         if (req.body.phone) {
@@ -335,6 +347,17 @@ router.put('/edit/:id', authMiddleware, async (req, res) => {
         }
 
         const updatedData = await GuardianApply.findByIdAndUpdate(req.params.id, updatePayload, { new: true });
+        if (updatedData) {
+            const diff = getDifferences(oldData, updatedData.toObject());
+            await logActivity(
+                req,
+                'Edit',
+                'GuardianApply',
+                updatedData._id,
+                { ...diff, importantFields: { phone: updatedData.phone, name: updatedData.name } },
+                req.headers['x-user-name'] || req.user?.username || req.user?.name || req.body.updatedBy || null
+            );
+        }
         res.json(updatedData);
     } catch (err) {
         res.status(500).json({ message: err.message });
@@ -349,6 +372,11 @@ router.put('/update-status/:id', authMiddleware, async (req, res) => {
     }
 
     try {
+        const oldData = await GuardianApply.findById(req.params.id).lean();
+        if (!oldData) {
+            return res.status(404).json({ message: "Record not found" });
+        }
+
         const updateFields = { status, comment };
 
         if (nextUpdateDate !== undefined) {
@@ -365,9 +393,15 @@ router.put('/update-status/:id', authMiddleware, async (req, res) => {
             { new: true }
         );
 
-        if (!updatedData) {
-            return res.status(404).json({ message: "Record not found" });
-        }
+        const diff = getDifferences(oldData, updatedData.toObject());
+        await logActivity(
+            req,
+            'Edit',
+            'GuardianApply',
+            updatedData._id,
+            { ...diff, importantFields: { phone: updatedData.phone, name: updatedData.name, status: updatedData.status } },
+            req.headers['x-user-name'] || req.user?.username || req.user?.name || updatedBy || null
+        );
 
         res.json(updatedData);
     } catch (err) {
@@ -391,7 +425,18 @@ router.get('/tuition-details/:code', authMiddleware, async (req, res) => {
 
 router.delete('/delete/:id', authMiddleware, async (req, res) => {
     try {
+        const oldData = await GuardianApply.findById(req.params.id).lean();
+        if (!oldData) return res.status(404).json({ message: "Record not found" });
+
         await GuardianApply.findByIdAndDelete(req.params.id);
+        await logActivity(
+            req,
+            'Delete',
+            'GuardianApply',
+            req.params.id,
+            { importantFields: { phone: oldData.phone, name: oldData.name } },
+            req.headers['x-user-name'] || req.user?.username || req.user?.name || null
+        );
         res.status(204).send();
     } catch (err) {
         res.status(500).json({ message: err.message });

@@ -1,6 +1,7 @@
 const express = require('express');
 const RegTeacher = require('../models/RegTeacher');
 const { logStatusChange } = require('../utils/statusLogger');
+const { logActivity, getDifferences } = require('../utils/activityLogger');
 const router = express.Router();
 const moment = require('moment-timezone');
 const path = require('path');
@@ -529,6 +530,22 @@ router.post('/add', async (req, res) => {
         });
 
         await newTeacher.save();
+        const adminActor =
+            req.headers['x-user-name'] ||
+            req.user?.username ||
+            req.user?.name ||
+            (req.body.createdBy && String(req.body.createdBy).trim().toLowerCase() !== 'teacher' ? req.body.createdBy : null);
+
+        if (adminActor) {
+            await logActivity(
+                req,
+                'Create',
+                'RegTeacher',
+                newTeacher._id,
+                { after: newTeacher.toObject(), importantFields: { premiumCode: newTeacher.premiumCode, phone: newTeacher.phone, name: newTeacher.name } },
+                adminActor
+            );
+        }
 
         res.status(201).json({
             success: true,
@@ -606,6 +623,18 @@ router.put('/edit/:id', authMiddleware, async (req, res) => {
             await logStatusChange(req, 'RegTeacher', updatedTeacher._id, oldTeacher.status, req.body.status, updatedTeacher.premiumCode || null);
         }
 
+        if (updatedTeacher) {
+            const diff = getDifferences(oldTeacher.toObject(), updatedTeacher.toObject());
+            await logActivity(
+                req,
+                'Edit',
+                'RegTeacher',
+                updatedTeacher._id,
+                { ...diff, importantFields: { premiumCode: updatedTeacher.premiumCode, phone: updatedTeacher.phone, name: updatedTeacher.name } },
+                req.headers['x-user-name'] || req.user?.username || req.user?.name || req.body.updatedBy || null
+            );
+        }
+
         res.json(updatedTeacher);
     } catch (err) {
         res.status(500).json({ message: err.message });
@@ -635,6 +664,18 @@ router.put('/update-status/:id', authMiddleware, async (req, res) => {
             await logStatusChange(req, 'RegTeacher', updatedTeacher._id, oldTeacher.status, status, updatedTeacher.premiumCode || null);
         }
 
+        if (updatedTeacher) {
+            const diff = getDifferences(oldTeacher.toObject(), updatedTeacher.toObject());
+            await logActivity(
+                req,
+                'Edit',
+                'RegTeacher',
+                updatedTeacher._id,
+                { ...diff, importantFields: { premiumCode: updatedTeacher.premiumCode, phone: updatedTeacher.phone, status: updatedTeacher.status } },
+                req.headers['x-user-name'] || req.user?.username || req.user?.name || req.body.updatedBy || null
+            );
+        }
+
         res.json(updatedTeacher);
     } catch (err) {
         res.status(500).json({ message: err.message });
@@ -658,6 +699,16 @@ router.delete('/delete/:id', authMiddleware, async (req, res) => {
             if (teacher.otherDoc3) await deleteFromR2(teacher.otherDoc3);
         }
         await RegTeacher.findByIdAndDelete(req.params.id);
+        if (teacher) {
+            await logActivity(
+                req,
+                'Delete',
+                'RegTeacher',
+                req.params.id,
+                { importantFields: { premiumCode: teacher.premiumCode, phone: teacher.phone, name: teacher.name } },
+                req.headers['x-user-name'] || req.user?.username || req.user?.name || null
+            );
+        }
         res.status(204).send();
     } catch (err) {
         res.status(500).json({ message: err.message });

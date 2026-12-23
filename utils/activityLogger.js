@@ -10,7 +10,10 @@ const ActivityLog = require('../models/ActivityLog');
  */
 const logActivity = async (req, action, module, resourceId, details, overrideUser = null) => {
     try {
-        const user = overrideUser || req.headers['x-user-name'] || 'System';
+        const user = overrideUser ||
+            (req && req.headers ? req.headers['x-user-name'] : null) ||
+            (req && req.user ? (req.user.username || req.user.name) : null) ||
+            'System';
 
         // Extract tuitionCode if present in importantFields or explicitly passed in details
         let tuitionCode = details.tuitionCode;

@@ -10,6 +10,7 @@ const Attendance = require('../models/Attendance');
 const ActivityLog = require('../models/ActivityLog');
 const StatusHistory = require('../models/StatusHistory');
 const SmsLog = require('../models/SmsLog');
+const PushLog = require('../models/PushLog');
 const ChatMessage = require('../models/ChatMessage');
 const { authMiddleware } = require('../middleware/auth');
 
@@ -557,6 +558,18 @@ router.get('/employee-performance', authMiddleware, async (req, res) => {
             }
         ]).option({ maxTimeMS: 10000 });
 
+        // 4b. Push Notification Log aggregation (indexed on createdAt)
+        const pushByUserAgg = PushLog.aggregate([
+            { $match: { createdAt: { $gte: start, $lte: end }, status: 'sent' } },
+            {
+                $group: {
+                    _id: { $toLower: { $trim: { input: { $ifNull: ['$sentBy', ''] } } } },
+                    displayName: { $first: '$sentBy' },
+                    pushSent: { $sum: 1 }
+                }
+            }
+        ]).option({ maxTimeMS: 10000 });
+
         // 5. ChatMessage agent replies (separate chatDB, indexed on sender + createdAt)
         const chatByUserAgg = ChatMessage.aggregate([
             { $match: { sender: 'agent', createdAt: { $gte: start, $lte: end } } },
@@ -634,6 +647,23 @@ router.get('/employee-performance', authMiddleware, async (req, res) => {
                 $group: {
                     _id: { $dateToString: { format: dateFormat, date: '$createdAt', timezone: tz } },
                     smsSent: { $sum: 1 }
+                }
+            },
+            { $sort: { _id: 1 } }
+        ]).option({ maxTimeMS: 10000 });
+
+        const pushTrendAgg = PushLog.aggregate([
+            {
+                $match: {
+                    createdAt: { $gte: start, $lte: end },
+                    status: 'sent',
+                    ...(userRegex ? { sentBy: userRegex } : {})
+                }
+            },
+            {
+                $group: {
+                    _id: { $dateToString: { format: dateFormat, date: '$createdAt', timezone: tz } },
+                    pushSent: { $sum: 1 }
                 }
             },
             { $sort: { _id: 1 } }
@@ -802,10 +832,12 @@ router.get('/employee-performance', authMiddleware, async (req, res) => {
             tuitionCreatedRes,
             statRes,
             smsRes,
+            pushRes,
             chatRes,
             attTrendRes,
             tuitionCreatedTrendRes,
             smsTrendRes,
+            pushTrendRes,
             chatTrendRes,
             actTrendRes,
             statTrendRes,
@@ -816,10 +848,12 @@ router.get('/employee-performance', authMiddleware, async (req, res) => {
             tuitionCreatedByUserAgg,
             statusByUserAgg,
             smsByUserAgg,
+            pushByUserAgg,
             chatByUserAgg,
             attendanceTrendAgg,
             tuitionCreatedTrendAgg,
             smsTrendAgg,
+            pushTrendAgg,
             chatTrendAgg,
             activityTrendAgg,
             statusTrendAgg,
@@ -850,6 +884,7 @@ router.get('/employee-performance', authMiddleware, async (req, res) => {
                     tuitionsCancelled: 0,
                     tuitionsSuspended: 0,
                     smsSent: 0,
+                    pushSent: 0,
                     chatReplies: 0,
                     score: 0
                 });
@@ -903,6 +938,13 @@ router.get('/employee-performance', authMiddleware, async (req, res) => {
                 const emp = ensureEmp(row._id, row.displayName);
                 if (!emp) continue;
                 emp.smsSent = row.smsSent || 0;
+            }
+        }
+        if (pushRes.status === 'fulfilled') {
+            for (const row of pushRes.value) {
+                const emp = ensureEmp(row._id, row.displayName);
+                if (!emp) continue;
+                emp.pushSent = row.pushSent || 0;
             }
         }
         if (chatRes.status === 'fulfilled') {
@@ -1009,6 +1051,7 @@ router.get('/employee-performance', authMiddleware, async (req, res) => {
                     emp.teachersVerified * 5 +
                     emp.appliesProcessed * 1 +
                     emp.smsSent * 1 +
+                    emp.pushSent * 1 +
                     emp.chatReplies * 1
             }))
             .sort((a, b) => b.score - a.score || b.totalActions - a.totalActions);
@@ -1032,6 +1075,7 @@ router.get('/employee-performance', authMiddleware, async (req, res) => {
                 acc.teachersVerified += e.teachersVerified;
                 acc.appliesProcessed += e.appliesProcessed;
                 acc.smsSent += e.smsSent;
+                acc.pushSent += e.pushSent;
                 acc.chatReplies += e.chatReplies;
                 return acc;
             },
@@ -1048,6 +1092,7 @@ router.get('/employee-performance', authMiddleware, async (req, res) => {
                 teachersVerified: 0,
                 appliesProcessed: 0,
                 smsSent: 0,
+                pushSent: 0,
                 chatReplies: 0
             }
         );
@@ -1070,6 +1115,7 @@ router.get('/employee-performance', authMiddleware, async (req, res) => {
                     appliesGotTuition: 0,
                     teachersVerified: 0,
                     smsSent: 0,
+                    pushSent: 0,
                     chatReplies: 0
                 });
             }
@@ -1096,6 +1142,12 @@ router.get('/employee-performance', authMiddleware, async (req, res) => {
             for (const row of smsTrendRes.value) {
                 if (!row._id) continue;
                 ensureBucket(row._id).smsSent = row.smsSent || 0;
+            }
+        }
+        if (pushTrendRes.status === 'fulfilled') {
+            for (const row of pushTrendRes.value) {
+                if (!row._id) continue;
+                ensureBucket(row._id).pushSent = row.pushSent || 0;
             }
         }
         if (chatTrendRes.status === 'fulfilled') {
