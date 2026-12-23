@@ -1,5 +1,6 @@
 const express = require('express');
 const router = express.Router();
+const mongoose = require('mongoose');
 const rateLimit = require('express-rate-limit');
 const User = require('../models/User');
 const RegTeacher = require('../models/RegTeacher');
@@ -326,157 +327,202 @@ router.post('/teacher/history', teacherHistoryLimiter, async (req, res) => {
     }
 });
 
+const parseMultiParam = (val) => {
+    if (Array.isArray(val)) {
+        return val.flatMap((v) => String(v).split(',')).map((s) => s.trim()).filter(Boolean);
+    }
+    if (typeof val === 'string') {
+        return val.split(',').map((s) => s.trim()).filter(Boolean);
+    }
+    return [];
+};
+
+const buildTeacherListFilter = (query = {}) => {
+    const search = typeof query.search === 'string' ? query.search.trim() : '';
+    const subscription = typeof query.subscription === 'string' ? query.subscription.trim() : 'all';
+    const statuses = parseMultiParam(query.status);
+    const premiumCode = typeof query.premiumCode === 'string' ? query.premiumCode.trim() : '';
+    const name = typeof query.name === 'string' ? query.name.trim() : '';
+    const phone = typeof query.phone === 'string' ? query.phone.trim() : '';
+    const division = typeof query.division === 'string' ? query.division.trim() : '';
+    const district = typeof query.district === 'string' ? query.district.trim() : '';
+    const thanas = parseMultiParam(query.thana);
+    const pourosovaUnionWards = parseMultiParam(query.pourosova_union_ward);
+    const currentAreas = parseMultiParam(query.currentArea);
+    const uniCodes = parseMultiParam(query.uniCode);
+
+    const andConditions = [{ status: { $ne: 'suspended' } }];
+
+    if (uniCodes.length > 0 && !uniCodes.some((u) => u.toLowerCase() === 'all')) {
+        const uniConditions = [];
+        if (uniCodes.includes('Not Assigned')) {
+            uniConditions.push(
+                { uniCode: null },
+                { uniCode: '' },
+                { uniCode: { $exists: false } }
+            );
+        }
+        const assignedCodes = uniCodes.filter((u) => u !== 'Not Assigned');
+        if (assignedCodes.length > 0) {
+            uniConditions.push({ uniCode: { $in: assignedCodes.map((u) => new RegExp(escapeRegex(u), 'i')) } });
+        }
+        if (uniConditions.length === 1) {
+            andConditions.push(uniConditions[0]);
+        } else if (uniConditions.length > 1) {
+            andConditions.push({ $or: uniConditions });
+        }
+    }
+
+    if (statuses.length > 0) {
+        andConditions.push({
+            status: { $in: statuses.map((s) => new RegExp(`^${escapeRegex(s)}$`, 'i')) },
+        });
+    }
+
+    if (subscription === 'subscribed') {
+        andConditions.push({ fcmTokens: { $exists: true, $ne: [] } });
+    } else if (subscription === 'unsubscribed') {
+        andConditions.push({
+            $or: [
+                { fcmTokens: { $exists: false } },
+                { fcmTokens: { $size: 0 } },
+            ],
+        });
+    }
+
+    if (premiumCode) {
+        andConditions.push({ premiumCode: new RegExp(escapeRegex(premiumCode), 'i') });
+    }
+
+    if (name) {
+        andConditions.push({ name: new RegExp(escapeRegex(name), 'i') });
+    }
+
+    if (phone) {
+        const pRegex = new RegExp(escapeRegex(phone), 'i');
+        andConditions.push({
+            $or: [
+                { phone: pRegex },
+                { alternativePhone: pRegex },
+                { whatsapp: pRegex },
+            ],
+        });
+    }
+
+    if (division) {
+        let divPattern = escapeRegex(division);
+        if (/^(chittagong|chattogram)$/i.test(division)) {
+            divPattern = '(?:chittagong|chattogram)';
+        }
+        const divRegex = new RegExp(`^${divPattern}$`, 'i');
+        andConditions.push({
+            $or: [
+                { division: divRegex },
+                { city: divRegex },
+            ],
+        });
+    }
+
+    if (district) {
+        const distRegex = new RegExp(`^${escapeRegex(district)}$`, 'i');
+        andConditions.push({
+            $or: [
+                { district: distRegex },
+                { city: distRegex },
+            ],
+        });
+    }
+
+    if (thanas.length > 0) {
+        andConditions.push({
+            $or: [
+                { thana: { $in: thanas.map((t) => new RegExp(`^${escapeRegex(t)}$`, 'i')) } },
+                { currentArea: { $in: thanas.map((t) => new RegExp(escapeRegex(t), 'i')) } },
+            ],
+        });
+    }
+
+    if (pourosovaUnionWards.length > 0) {
+        andConditions.push({
+            $or: [
+                { pourosova_union_ward: { $in: pourosovaUnionWards.map((u) => new RegExp(`^${escapeRegex(u)}$`, 'i')) } },
+                { currentArea: { $in: pourosovaUnionWards.map((u) => new RegExp(escapeRegex(u), 'i')) } },
+            ],
+        });
+    }
+
+    if (currentAreas.length > 0) {
+        const areaRegexes = currentAreas.map((a) => new RegExp(escapeRegex(a), 'i'));
+        andConditions.push({
+            $or: [
+                { currentArea: { $in: areaRegexes } },
+                { expectedTuitionAreas: { $in: areaRegexes } },
+            ],
+        });
+    }
+
+    if (search) {
+        const regex = new RegExp(escapeRegex(search), 'i');
+        andConditions.push({
+            $or: [
+                { name: regex },
+                { premiumCode: regex },
+                { phone: regex },
+                { currentArea: regex },
+            ],
+        });
+    }
+
+    return andConditions.length === 1 ? andConditions[0] : { $and: andConditions };
+};
+
+const buildPushLogsForBatch = (teachers, batchResult, { sentBy, title, body, url }) => {
+    const invalidSet = new Set(batchResult.invalidTokens || []);
+    return teachers.map((teacher) => {
+        const tokens = Array.isArray(teacher.fcmTokens) ? teacher.fcmTokens : [];
+        if (tokens.length === 0) {
+            return {
+                sentBy,
+                teacherId: teacher._id,
+                teacherName: teacher.name || '',
+                phone: teacher.phone || '',
+                premiumCode: teacher.premiumCode || '',
+                title,
+                body,
+                url,
+                status: 'no_token',
+                tokenCount: 0,
+                successCount: 0,
+                failureCount: 0,
+                errorMessage: 'Teacher has not enabled browser notifications yet',
+            };
+        }
+        const validCount = tokens.filter((tk) => !invalidSet.has(tk)).length;
+        const status = batchResult.successCount > 0 && validCount > 0 ? 'sent' : 'failed';
+        return {
+            sentBy,
+            teacherId: teacher._id,
+            teacherName: teacher.name || '',
+            phone: teacher.phone || '',
+            premiumCode: teacher.premiumCode || '',
+            title,
+            body,
+            url,
+            status,
+            tokenCount: tokens.length,
+            successCount: status === 'sent' ? validCount : 0,
+            failureCount: status === 'sent' ? tokens.length - validCount : tokens.length,
+            errorMessage: status === 'failed' ? (batchResult.errorMessage || 'Delivery failed') : '',
+        };
+    });
+};
+
 // Admin Push Dashboard: Browse & filter teachers with subscription status
 router.get('/teacher/list', authMiddleware, requirePushPermission, async (req, res) => {
     try {
         const page = Math.max(parseInt(req.query.page, 10) || 1, 1);
-        const limit = Math.min(Math.max(parseInt(req.query.limit, 10) || 20, 1), 50);
-        const parseMultiParam = (val) => {
-            if (Array.isArray(val)) {
-                return val.flatMap((v) => String(v).split(',')).map((s) => s.trim()).filter(Boolean);
-            }
-            if (typeof val === 'string') {
-                return val.split(',').map((s) => s.trim()).filter(Boolean);
-            }
-            return [];
-        };
-
-        const search = typeof req.query.search === 'string' ? req.query.search.trim() : '';
-        const subscription = typeof req.query.subscription === 'string' ? req.query.subscription.trim() : 'all';
-        const statuses = parseMultiParam(req.query.status);
-        const premiumCode = typeof req.query.premiumCode === 'string' ? req.query.premiumCode.trim() : '';
-        const name = typeof req.query.name === 'string' ? req.query.name.trim() : '';
-        const phone = typeof req.query.phone === 'string' ? req.query.phone.trim() : '';
-        const division = typeof req.query.division === 'string' ? req.query.division.trim() : '';
-        const district = typeof req.query.district === 'string' ? req.query.district.trim() : '';
-        const thanas = parseMultiParam(req.query.thana);
-        const pourosovaUnionWards = parseMultiParam(req.query.pourosova_union_ward);
-        const currentAreas = parseMultiParam(req.query.currentArea);
-        const uniCodes = parseMultiParam(req.query.uniCode);
-
-        const andConditions = [{ status: { $ne: 'suspended' } }];
-
-        if (uniCodes.length > 0 && !uniCodes.some((u) => u.toLowerCase() === 'all')) {
-            const uniConditions = [];
-            if (uniCodes.includes('Not Assigned')) {
-                uniConditions.push(
-                    { uniCode: null },
-                    { uniCode: '' },
-                    { uniCode: { $exists: false } }
-                );
-            }
-            const assignedCodes = uniCodes.filter((u) => u !== 'Not Assigned');
-            if (assignedCodes.length > 0) {
-                uniConditions.push({ uniCode: { $in: assignedCodes.map((u) => new RegExp(escapeRegex(u), 'i')) } });
-            }
-            if (uniConditions.length === 1) {
-                andConditions.push(uniConditions[0]);
-            } else if (uniConditions.length > 1) {
-                andConditions.push({ $or: uniConditions });
-            }
-        }
-
-        if (statuses.length > 0) {
-            andConditions.push({
-                status: { $in: statuses.map((s) => new RegExp(`^${escapeRegex(s)}$`, 'i')) },
-            });
-        }
-
-        if (subscription === 'subscribed') {
-            andConditions.push({ fcmTokens: { $exists: true, $ne: [] } });
-        } else if (subscription === 'unsubscribed') {
-            andConditions.push({
-                $or: [
-                    { fcmTokens: { $exists: false } },
-                    { fcmTokens: { $size: 0 } },
-                ],
-            });
-        }
-
-        if (premiumCode) {
-            andConditions.push({ premiumCode: new RegExp(escapeRegex(premiumCode), 'i') });
-        }
-
-        if (name) {
-            andConditions.push({ name: new RegExp(escapeRegex(name), 'i') });
-        }
-
-        if (phone) {
-            const pRegex = new RegExp(escapeRegex(phone), 'i');
-            andConditions.push({
-                $or: [
-                    { phone: pRegex },
-                    { alternativePhone: pRegex },
-                    { whatsapp: pRegex },
-                ],
-            });
-        }
-
-        if (division) {
-            let divPattern = escapeRegex(division);
-            if (/^(chittagong|chattogram)$/i.test(division)) {
-                divPattern = '(?:chittagong|chattogram)';
-            }
-            const divRegex = new RegExp(`^${divPattern}$`, 'i');
-            andConditions.push({
-                $or: [
-                    { division: divRegex },
-                    { city: divRegex },
-                ],
-            });
-        }
-
-        if (district) {
-            const distRegex = new RegExp(`^${escapeRegex(district)}$`, 'i');
-            andConditions.push({
-                $or: [
-                    { district: distRegex },
-                    { city: distRegex },
-                ],
-            });
-        }
-
-        if (thanas.length > 0) {
-            andConditions.push({
-                $or: [
-                    { thana: { $in: thanas.map((t) => new RegExp(`^${escapeRegex(t)}$`, 'i')) } },
-                    { currentArea: { $in: thanas.map((t) => new RegExp(escapeRegex(t), 'i')) } },
-                ],
-            });
-        }
-
-        if (pourosovaUnionWards.length > 0) {
-            andConditions.push({
-                $or: [
-                    { pourosova_union_ward: { $in: pourosovaUnionWards.map((u) => new RegExp(`^${escapeRegex(u)}$`, 'i')) } },
-                    { currentArea: { $in: pourosovaUnionWards.map((u) => new RegExp(escapeRegex(u), 'i')) } },
-                ],
-            });
-        }
-
-        if (currentAreas.length > 0) {
-            const areaRegexes = currentAreas.map((a) => new RegExp(escapeRegex(a), 'i'));
-            andConditions.push({
-                $or: [
-                    { currentArea: { $in: areaRegexes } },
-                    { expectedTuitionAreas: { $in: areaRegexes } },
-                ],
-            });
-        }
-
-        if (search) {
-            const regex = new RegExp(escapeRegex(search), 'i');
-            andConditions.push({
-                $or: [
-                    { name: regex },
-                    { premiumCode: regex },
-                    { phone: regex },
-                    { currentArea: regex },
-                ],
-            });
-        }
-
-        const filter = andConditions.length === 1 ? andConditions[0] : { $and: andConditions };
+        const limit = Math.min(Math.max(parseInt(req.query.limit, 10) || 50, 1), 200);
+        const filter = buildTeacherListFilter(req.query);
 
         const [rows, total] = await Promise.all([
             RegTeacher.find(
@@ -701,29 +747,33 @@ router.post('/teacher/send', authMiddleware, requirePushPermission, async (req, 
     }
 });
 
-// Admin Push Dashboard: Send push notification to multiple teachers (max 50 per request)
+// Admin Push Dashboard: Send push notification to multiple teachers (max 500 per request)
 router.post('/teacher/send-bulk', authMiddleware, requirePushPermission, async (req, res) => {
     try {
-        const { targets, title, body, url } = req.body || {};
+        const { targets, teacherIds, title, body, url } = req.body || {};
+        const hasTargets = Array.isArray(targets) && targets.length > 0;
+        const hasTeacherIds = Array.isArray(teacherIds) && teacherIds.length > 0;
+
         if (
-            !Array.isArray(targets) ||
-            targets.length === 0 ||
+            (!hasTargets && !hasTeacherIds) ||
             typeof title !== 'string' ||
             typeof body !== 'string' ||
             !title.trim() ||
             !body.trim()
         ) {
-            return res.status(400).json({ message: 'Targets list, Title, and Message are required' });
+            return res.status(400).json({ message: 'Teachers, Title, and Message are required' });
         }
 
-        const uniqueTargets = [...new Set(
-            targets
-                .filter((t) => typeof t === 'string' && t.trim())
-                .map((t) => t.trim())
-        )].slice(0, 50);
+        const validTeacherIds = hasTeacherIds
+            ? [...new Set(teacherIds.map((id) => String(id).trim()).filter((id) => mongoose.Types.ObjectId.isValid(id)))].slice(0, 500)
+            : [];
 
-        if (uniqueTargets.length === 0) {
-            return res.status(400).json({ message: 'At least one valid phone or premium code is required' });
+        const uniqueTargets = hasTargets
+            ? [...new Set(targets.filter((t) => typeof t === 'string' && t.trim()).map((t) => t.trim()))].slice(0, 500)
+            : [];
+
+        if (validTeacherIds.length === 0 && uniqueTargets.length === 0) {
+            return res.status(400).json({ message: 'At least one valid teacher is required' });
         }
 
         const cleanTitle = title.trim().slice(0, 120);
@@ -733,25 +783,45 @@ router.post('/teacher/send-bulk', authMiddleware, requirePushPermission, async (
             ? trimmedUrl.slice(0, 120)
             : '/livechat';
 
-        const foundTeachers = await Promise.all(uniqueTargets.map((q) => findTeacherByPhoneOrCode(q)));
         const seenTeacherIds = new Set();
         const teachers = [];
         let notFoundCount = 0;
         let suspendedCount = 0;
 
-        for (const t of foundTeachers) {
-            if (!t) {
-                notFoundCount += 1;
-                continue;
+        if (validTeacherIds.length > 0) {
+            const idTeachers = await RegTeacher.find(
+                { _id: { $in: validTeacherIds } },
+                '_id name phone premiumCode status fcmTokens'
+            ).lean();
+            notFoundCount += Math.max(0, validTeacherIds.length - idTeachers.length);
+            for (const t of idTeachers) {
+                const idStr = String(t._id);
+                if (seenTeacherIds.has(idStr)) continue;
+                seenTeacherIds.add(idStr);
+                if (t.status === 'suspended') {
+                    suspendedCount += 1;
+                    continue;
+                }
+                teachers.push(t);
             }
-            const idStr = String(t._id);
-            if (seenTeacherIds.has(idStr)) continue;
-            seenTeacherIds.add(idStr);
-            if (t.status === 'suspended') {
-                suspendedCount += 1;
-                continue;
+        }
+
+        if (uniqueTargets.length > 0) {
+            const foundTeachers = await Promise.all(uniqueTargets.map((q) => findTeacherByPhoneOrCode(q)));
+            for (const t of foundTeachers) {
+                if (!t) {
+                    notFoundCount += 1;
+                    continue;
+                }
+                const idStr = String(t._id);
+                if (seenTeacherIds.has(idStr)) continue;
+                seenTeacherIds.add(idStr);
+                if (t.status === 'suspended') {
+                    suspendedCount += 1;
+                    continue;
+                }
+                teachers.push(t);
             }
-            teachers.push(t);
         }
 
         const allTokens = teachers.flatMap((t) => (Array.isArray(t.fcmTokens) ? t.fcmTokens : []));
@@ -771,43 +841,11 @@ router.post('/teacher/send-bulk', authMiddleware, requirePushPermission, async (
             );
         }
 
-        const invalidSet = new Set(batchResult.invalidTokens || []);
-        const logsToInsert = teachers.map((teacher) => {
-            const tokens = Array.isArray(teacher.fcmTokens) ? teacher.fcmTokens : [];
-            if (tokens.length === 0) {
-                return {
-                    sentBy: req.staffSender || 'Admin',
-                    teacherId: teacher._id,
-                    teacherName: teacher.name || '',
-                    phone: teacher.phone || '',
-                    premiumCode: teacher.premiumCode || '',
-                    title: cleanTitle,
-                    body: cleanBody,
-                    url: safeUrl,
-                    status: 'no_token',
-                    tokenCount: 0,
-                    successCount: 0,
-                    failureCount: 0,
-                    errorMessage: 'Teacher has not enabled browser notifications yet',
-                };
-            }
-            const validCount = tokens.filter((tk) => !invalidSet.has(tk)).length;
-            const status = batchResult.successCount > 0 && validCount > 0 ? 'sent' : 'failed';
-            return {
-                sentBy: req.staffSender || 'Admin',
-                teacherId: teacher._id,
-                teacherName: teacher.name || '',
-                phone: teacher.phone || '',
-                premiumCode: teacher.premiumCode || '',
-                title: cleanTitle,
-                body: cleanBody,
-                url: safeUrl,
-                status,
-                tokenCount: tokens.length,
-                successCount: status === 'sent' ? validCount : 0,
-                failureCount: status === 'sent' ? tokens.length - validCount : tokens.length,
-                errorMessage: status === 'failed' ? (batchResult.errorMessage || 'Delivery failed') : '',
-            };
+        const logsToInsert = buildPushLogsForBatch(teachers, batchResult, {
+            sentBy: req.staffSender || 'Admin',
+            title: cleanTitle,
+            body: cleanBody,
+            url: safeUrl,
         });
 
         if (logsToInsert.length > 0) {
@@ -821,7 +859,7 @@ router.post('/teacher/send-bulk', authMiddleware, requirePushPermission, async (
         res.json({
             success: true,
             summary: {
-                totalRequested: uniqueTargets.length,
+                totalRequested: validTeacherIds.length + uniqueTargets.length,
                 matched: teachers.length,
                 sentTeachers,
                 noTokenTeachers,
@@ -833,6 +871,107 @@ router.post('/teacher/send-bulk', authMiddleware, requirePushPermission, async (
         });
     } catch (err) {
         res.status(500).json({ message: 'Failed to send bulk push notifications' });
+    }
+});
+
+// Admin Push Dashboard: Send push notification to ALL subscribed teachers matching filters (streamed in chunks of 500)
+router.post('/teacher/send-filtered', authMiddleware, requirePushPermission, async (req, res) => {
+    try {
+        const { filters, title, body, url } = req.body || {};
+        if (typeof title !== 'string' || typeof body !== 'string' || !title.trim() || !body.trim()) {
+            return res.status(400).json({ message: 'Title and Message are required' });
+        }
+        if (filters && filters.subscription === 'unsubscribed') {
+            return res.status(400).json({ message: 'Cannot send push notifications when filtering only unsubscribed teachers' });
+        }
+
+        const cleanTitle = title.trim().slice(0, 120);
+        const cleanBody = body.trim().slice(0, 500);
+        const trimmedUrl = typeof url === 'string' ? url.trim() : '';
+        const safeUrl = (trimmedUrl.startsWith('/') && !trimmedUrl.startsWith('//') && !trimmedUrl.includes('\\'))
+            ? trimmedUrl.slice(0, 120)
+            : '/livechat';
+
+        const baseFilter = buildTeacherListFilter(filters || {});
+        const subscribedFilter = {
+            $and: [
+                baseFilter,
+                { fcmTokens: { $exists: true, $ne: [] } },
+            ],
+        };
+
+        const CHUNK_SIZE = 500;
+        let lastId = null;
+        let totalProcessed = 0;
+        let sentTeachers = 0;
+        let failedTeachers = 0;
+
+        while (true) {
+            const chunkQuery = lastId
+                ? { $and: [subscribedFilter, { _id: { $gt: lastId } }] }
+                : subscribedFilter;
+
+            const chunk = await RegTeacher.find(
+                chunkQuery,
+                '_id name phone premiumCode status fcmTokens'
+            )
+                .sort({ _id: 1 })
+                .limit(CHUNK_SIZE)
+                .lean();
+
+            if (chunk.length === 0) break;
+            lastId = chunk[chunk.length - 1]._id;
+            totalProcessed += chunk.length;
+
+            const chunkTokens = chunk.flatMap((t) => (Array.isArray(t.fcmTokens) ? t.fcmTokens : []));
+            let batchResult = { tokenCount: 0, successCount: 0, failureCount: 0, errorMessage: '', invalidTokens: [] };
+            if (chunkTokens.length > 0) {
+                batchResult = await sendMulticastPush(
+                    chunkTokens,
+                    {
+                        title: cleanTitle,
+                        body: cleanBody,
+                        data: {
+                            type: 'teacher_chat',
+                            url: safeUrl,
+                        },
+                    },
+                    RegTeacher
+                );
+            }
+
+            const logsToInsert = buildPushLogsForBatch(chunk, batchResult, {
+                sentBy: req.staffSender || 'Admin',
+                title: cleanTitle,
+                body: cleanBody,
+                url: safeUrl,
+            });
+
+            if (logsToInsert.length > 0) {
+                await PushLog.insertMany(logsToInsert);
+            }
+
+            sentTeachers += logsToInsert.filter((l) => l.status === 'sent').length;
+            failedTeachers += logsToInsert.filter((l) => l.status === 'failed').length;
+
+            if (chunk.length < CHUNK_SIZE) break;
+        }
+
+        if (totalProcessed === 0) {
+            return res.status(400).json({ message: 'No subscribed teachers matched the selected filters' });
+        }
+
+        res.json({
+            success: true,
+            summary: {
+                matchedSubscribed: totalProcessed,
+                sentTeachers,
+                failedTeachers,
+            },
+            message: `Sent to ${sentTeachers} subscribed teacher(s) across ${totalProcessed} matched${failedTeachers ? ` (${failedTeachers} failed)` : ''}.`,
+        });
+    } catch (err) {
+        res.status(500).json({ message: 'Failed to send filtered push notifications' });
     }
 });
 
