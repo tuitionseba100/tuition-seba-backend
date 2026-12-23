@@ -37,8 +37,9 @@ const findTeacherByPhoneOrCode = async (query) => {
     const clean = String(query || '').trim();
     if (!clean) return null;
 
+    const codeVariants = Array.from(new Set([clean, clean.toUpperCase(), clean.toLowerCase()]));
     const exactOr = [
-        { premiumCode: new RegExp(`^${escapeRegex(clean)}$`, 'i') },
+        { premiumCode: { $in: codeVariants } },
     ];
 
     const digits = clean.replace(/\D/g, '');
@@ -748,6 +749,135 @@ router.post('/teacher/send', authMiddleware, requirePushPermission, async (req, 
         });
     } catch (err) {
         res.status(500).json({ message: 'Failed to send push notification' });
+    }
+});
+
+// Employee action: Check if a selected teacher is subscribed to push notifications
+router.get('/teacher/selection-check', authMiddleware, async (req, res) => {
+    try {
+        const q = typeof req.query.q === 'string' ? req.query.q.trim() : '';
+        if (!q) {
+            return res.json({ subscribed: false, teacher: null });
+        }
+
+        const teacher = await findTeacherByPhoneOrCode(q);
+        if (!teacher) {
+            return res.json({ subscribed: false, teacher: null });
+        }
+
+        const tokenCount = Array.isArray(teacher.fcmTokens) ? teacher.fcmTokens.length : 0;
+        const subscribed = tokenCount > 0 && teacher.status !== 'suspended';
+
+        res.json({
+            subscribed,
+            teacher: {
+                _id: teacher._id,
+                name: teacher.name || '',
+                phone: teacher.phone || '',
+                premiumCode: teacher.premiumCode || '',
+                status: teacher.status || '',
+                tokenCount,
+            },
+        });
+    } catch (err) {
+        res.status(500).json({ message: 'Failed to check teacher notification subscription' });
+    }
+});
+
+// Employee action: Send "You are selected" push notification to a subscribed teacher
+router.post('/teacher/send-selection', authMiddleware, async (req, res) => {
+    try {
+        const { phoneOrCode, title, body, url, tuitionCode, tuitionId, notificationType } = req.body || {};
+        if (
+            typeof phoneOrCode !== 'string' ||
+            typeof title !== 'string' ||
+            typeof body !== 'string' ||
+            !phoneOrCode.trim() ||
+            !title.trim() ||
+            !body.trim()
+        ) {
+            return res.status(400).json({ message: 'Phone/Premium Code, Title, and Message are required' });
+        }
+
+        const cleanTitle = title.trim().slice(0, 120);
+        const cleanBody = body.trim().slice(0, 500);
+        const trimmedUrl = typeof url === 'string' ? url.trim() : '';
+        const safeUrl = (trimmedUrl.startsWith('/') && !trimmedUrl.startsWith('//') && !trimmedUrl.includes('\\'))
+            ? trimmedUrl.slice(0, 120)
+            : '/apply-updates';
+
+        const teacher = await findTeacherByPhoneOrCode(phoneOrCode);
+        if (!teacher) {
+            return res.status(404).json({ message: 'Teacher not found' });
+        }
+        if (teacher.status === 'suspended') {
+            return res.status(400).json({ message: 'Cannot send push notification to a suspended teacher' });
+        }
+
+        const tokens = Array.isArray(teacher.fcmTokens) ? teacher.fcmTokens : [];
+        let result = { tokenCount: 0, successCount: 0, failureCount: 0, errorMessage: '' };
+        let status = 'no_token';
+
+        if (tokens.length > 0) {
+            result = await sendMulticastPush(
+                tokens,
+                {
+                    title: cleanTitle,
+                    body: cleanBody,
+                    data: {
+                        type: notificationType === 'tuition_cv_liked' ? 'tuition_cv_liked' : 'tuition_selected',
+                        url: safeUrl,
+                        tuitionCode: String(tuitionCode || '').trim(),
+                    },
+                },
+                RegTeacher
+            );
+            status = result.successCount > 0 ? 'sent' : 'failed';
+        } else {
+            result.errorMessage = 'Teacher has not enabled notifications yet';
+        }
+
+        const senderName =
+            req.staffSender ||
+            (req.headers && req.headers['x-user-name']) ||
+            (req.user && (req.user.username || req.user.name)) ||
+            'Admin';
+
+        const safeTuitionId =
+            tuitionId && /^[0-9a-fA-F]{24}$/.test(String(tuitionId))
+                ? String(tuitionId)
+                : null;
+
+        const log = await PushLog.create({
+            sentBy: senderName,
+            teacherId: teacher._id,
+            tuitionId: safeTuitionId,
+            tuitionCode: typeof tuitionCode === 'string' ? tuitionCode.trim() : '',
+            teacherName: teacher.name || '',
+            phone: teacher.phone || '',
+            premiumCode: teacher.premiumCode || '',
+            title: cleanTitle,
+            body: cleanBody,
+            url: safeUrl,
+            status,
+            tokenCount: result.tokenCount,
+            successCount: result.successCount,
+            failureCount: result.failureCount,
+            errorMessage: result.errorMessage || '',
+        });
+
+        res.json({
+            success: true,
+            log,
+            message:
+                status === 'sent'
+                    ? `Selection notification sent to ${teacher.name || teacher.premiumCode || teacher.phone} (${result.successCount} device)`
+                    : status === 'no_token'
+                        ? 'Teacher has not enabled notifications yet'
+                        : `Failed to deliver notification: ${result.errorMessage || 'Unknown error'}`,
+        });
+    } catch (err) {
+        res.status(500).json({ message: 'Failed to send selection notification' });
     }
 });
 
