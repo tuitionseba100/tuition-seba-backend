@@ -342,8 +342,23 @@ router.get('/teacher/list', authMiddleware, requirePushPermission, async (req, r
         const thana = typeof req.query.thana === 'string' ? req.query.thana.trim() : '';
         const pourosovaUnionWard = typeof req.query.pourosova_union_ward === 'string' ? req.query.pourosova_union_ward.trim() : '';
         const currentArea = typeof req.query.currentArea === 'string' ? req.query.currentArea.trim() : '';
+        const uniCode = typeof req.query.uniCode === 'string' ? req.query.uniCode.trim() : '';
 
         const andConditions = [{ status: { $ne: 'suspended' } }];
+
+        if (uniCode) {
+            if (uniCode === 'Not Assigned') {
+                andConditions.push({
+                    $or: [
+                        { uniCode: null },
+                        { uniCode: '' },
+                        { uniCode: { $exists: false } },
+                    ],
+                });
+            } else {
+                andConditions.push({ uniCode: new RegExp(escapeRegex(uniCode), 'i') });
+            }
+        }
 
         if (status) {
             andConditions.push({ status: new RegExp(`^${escapeRegex(status)}$`, 'i') });
@@ -450,7 +465,7 @@ router.get('/teacher/list', authMiddleware, requirePushPermission, async (req, r
         const [rows, total] = await Promise.all([
             RegTeacher.find(
                 filter,
-                '_id name phone premiumCode status division district thana pourosova_union_ward currentArea fullAddress fcmTokens'
+                '_id name phone premiumCode uniCode status division district thana pourosova_union_ward currentArea fullAddress fcmTokens'
             )
                 .sort({ _id: -1 })
                 .skip((page - 1) * limit)
@@ -466,6 +481,7 @@ router.get('/teacher/list', authMiddleware, requirePushPermission, async (req, r
                 name: t.name || '',
                 phone: t.phone || '',
                 premiumCode: t.premiumCode || '',
+                uniCode: t.uniCode || '',
                 status: t.status || '',
                 division: t.division || '',
                 district: t.district || '',
