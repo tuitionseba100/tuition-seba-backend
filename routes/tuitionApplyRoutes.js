@@ -1100,32 +1100,9 @@ router.put('/edit/:id', authMiddleware, async (req, res) => {
             }
         }
 
-        if (req.body.phone) {
+        if (req.body.phone && normalizePhone(req.body.phone) !== normalizePhone(oldApply.phone || '')) {
             const normalizedInputPhone = normalizePhone(req.body.phone);
-            const phoneList = await Phone.find({ isActive: true });
-
-            let isSpam = false;
-            let isBest = false;
-            let isExpress = false;
-            let isBanned = false;
-
-            for (const entry of phoneList) {
-                const entryPhones = (entry.phone || '').split('/').map(p => normalizePhone(p));
-
-                if (entryPhones.includes(normalizedInputPhone)) {
-                    if (entry.isBanned) {
-                        isBanned = true;
-                    }
-                    if (entry.isSpam) {
-                        isSpam = true;
-                    } else if (entry.isExpress) {
-                        isExpress = true;
-                    } else if (entry.isBest) {
-                        isBest = true;
-                    }
-                    break;
-                }
-            }
+            const { isBanned, isSpam, isBest, isExpress } = await getPhoneFlagsForNumber(normalizedInputPhone);
 
             updatePayload.isBanned = isBanned;
             updatePayload.isSpam = isSpam;
@@ -1150,20 +1127,25 @@ router.put('/edit/:id', authMiddleware, async (req, res) => {
             { new: true }
         );
 
-        if (updatedData && req.body.status && oldApply.status !== req.body.status) {
-            await logStatusChange(req, 'TuitionApply', updatedData._id, oldApply.status, req.body.status, updatedData.tuitionCode || null);
-        }
-
         if (updatedData) {
+            const logTasks = [];
+            if (req.body.status && oldApply.status !== req.body.status) {
+                logTasks.push(
+                    logStatusChange(req, 'TuitionApply', updatedData._id, oldApply.status, req.body.status, updatedData.tuitionCode || null)
+                );
+            }
             const diff = getDifferences(oldApply.toObject(), updatedData.toObject());
-            await logActivity(
-                req,
-                'Edit',
-                'TuitionApply',
-                updatedData._id,
-                { ...diff, importantFields: { tuitionCode: updatedData.tuitionCode, premiumCode: updatedData.premiumCode, phone: updatedData.phone } },
-                req.headers['x-user-name'] || req.user?.username || req.user?.name || req.body.updatedBy || null
+            logTasks.push(
+                logActivity(
+                    req,
+                    'Edit',
+                    'TuitionApply',
+                    updatedData._id,
+                    { ...diff, importantFields: { tuitionCode: updatedData.tuitionCode, premiumCode: updatedData.premiumCode, phone: updatedData.phone } },
+                    req.headers['x-user-name'] || req.user?.username || req.user?.name || req.body.updatedBy || null
+                )
             );
+            await Promise.all(logTasks);
         }
 
         res.json(updatedData);
