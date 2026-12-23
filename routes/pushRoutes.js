@@ -476,7 +476,7 @@ const buildTeacherListFilter = (query = {}) => {
     return andConditions.length === 1 ? andConditions[0] : { $and: andConditions };
 };
 
-const buildPushLogsForBatch = (teachers, batchResult, { sentBy, title, body, url }) => {
+const buildPushLogsForBatch = (teachers, batchResult, { sentBy, title, body, url, tuitionId = null, tuitionCode = '' }) => {
     const invalidSet = new Set(batchResult.invalidTokens || []);
     return teachers.map((teacher) => {
         const tokens = Array.isArray(teacher.fcmTokens) ? teacher.fcmTokens : [];
@@ -484,6 +484,8 @@ const buildPushLogsForBatch = (teachers, batchResult, { sentBy, title, body, url
             return {
                 sentBy,
                 teacherId: teacher._id,
+                tuitionId: tuitionId || null,
+                tuitionCode: tuitionCode || '',
                 teacherName: teacher.name || '',
                 phone: teacher.phone || '',
                 premiumCode: teacher.premiumCode || '',
@@ -502,6 +504,8 @@ const buildPushLogsForBatch = (teachers, batchResult, { sentBy, title, body, url
         return {
             sentBy,
             teacherId: teacher._id,
+            tuitionId: tuitionId || null,
+            tuitionCode: tuitionCode || '',
             teacherName: teacher.name || '',
             phone: teacher.phone || '',
             premiumCode: teacher.premiumCode || '',
@@ -750,7 +754,7 @@ router.post('/teacher/send', authMiddleware, requirePushPermission, async (req, 
 // Admin Push Dashboard: Send push notification to multiple teachers (max 500 per request)
 router.post('/teacher/send-bulk', authMiddleware, requirePushPermission, async (req, res) => {
     try {
-        const { targets, teacherIds, title, body, url } = req.body || {};
+        const { targets, teacherIds, title, body, url, tuitionId, tuitionCode } = req.body || {};
         const hasTargets = Array.isArray(targets) && targets.length > 0;
         const hasTeacherIds = Array.isArray(teacherIds) && teacherIds.length > 0;
 
@@ -841,11 +845,16 @@ router.post('/teacher/send-bulk', authMiddleware, requirePushPermission, async (
             );
         }
 
+        const safeTuitionId = tuitionId && mongoose.Types.ObjectId.isValid(String(tuitionId)) ? String(tuitionId) : null;
+        const safeTuitionCode = typeof tuitionCode === 'string' ? tuitionCode.trim().slice(0, 60) : '';
+
         const logsToInsert = buildPushLogsForBatch(teachers, batchResult, {
             sentBy: req.staffSender || 'Admin',
             title: cleanTitle,
             body: cleanBody,
             url: safeUrl,
+            tuitionId: safeTuitionId,
+            tuitionCode: safeTuitionCode,
         });
 
         if (logsToInsert.length > 0) {

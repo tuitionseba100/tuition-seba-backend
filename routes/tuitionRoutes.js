@@ -8,6 +8,7 @@ const Attendance = require('../models/Attendance');
 const StatusHistory = require('../models/StatusHistory');
 const RegTeacher = require('../models/RegTeacher');
 const SmsLog = require('../models/SmsLog');
+const PushLog = require('../models/PushLog');
 const { logActivity, getDifferences } = require('../utils/activityLogger');
 const { logStatusChange } = require('../utils/statusLogger');
 const router = express.Router();
@@ -2112,7 +2113,7 @@ router.get('/:id/match-teachers', authMiddleware, async (req, res) => {
         }
 
         if (req.query.gender) {
-            andFilters.push({ gender: req.query.gender });
+            andFilters.push({ gender: new RegExp('^' + escapeRegex(String(req.query.gender).trim()) + '$', 'i') });
         }
 
         if (req.query.unicode && req.query.unicode !== 'all') {
@@ -2217,6 +2218,53 @@ router.get('/:id/sms-history', authMiddleware, async (req, res) => {
             if (cleanPremiumCode && appliesMap.has(cleanPremiumCode)) {
                 appliedStatus = appliesMap.get(cleanPremiumCode);
             }
+
+            return {
+                ...log,
+                hasApplied: appliedStatus !== null,
+                applicationStatus: appliedStatus
+            };
+        });
+
+        res.json({ success: true, logs: logsWithApplyStatus });
+    } catch (err) {
+        res.status(500).json({ message: err.message });
+    }
+});
+
+router.get('/:id/push-history', authMiddleware, async (req, res) => {
+    try {
+        const tuition = await Tuition.findById(req.params.id).lean();
+        if (!tuition) {
+            return res.status(404).json({ message: 'Tuition not found' });
+        }
+
+        const orConditions = [{ tuitionId: tuition._id }];
+        if (tuition.tuitionCode) {
+            orConditions.push({ tuitionCode: tuition.tuitionCode });
+        }
+
+        const logs = await PushLog.find({ $or: orConditions })
+            .sort({ createdAt: -1 })
+            .limit(500)
+            .lean();
+
+        const applies = await TuitionApply.find({ tuitionCode: tuition.tuitionCode })
+            .select('phone premiumCode status')
+            .lean();
+
+        const appliesMap = new Map();
+        applies.forEach(app => {
+            if (app.premiumCode) {
+                appliesMap.set(app.premiumCode.trim(), app.status || 'pending');
+            }
+        });
+
+        const logsWithApplyStatus = logs.map(log => {
+            const cleanPremiumCode = log.premiumCode ? log.premiumCode.trim() : '';
+            const appliedStatus = (cleanPremiumCode && appliesMap.has(cleanPremiumCode))
+                ? appliesMap.get(cleanPremiumCode)
+                : null;
 
             return {
                 ...log,
