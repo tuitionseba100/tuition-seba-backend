@@ -331,37 +331,55 @@ router.get('/teacher/list', authMiddleware, requirePushPermission, async (req, r
     try {
         const page = Math.max(parseInt(req.query.page, 10) || 1, 1);
         const limit = Math.min(Math.max(parseInt(req.query.limit, 10) || 20, 1), 50);
+        const parseMultiParam = (val) => {
+            if (Array.isArray(val)) {
+                return val.flatMap((v) => String(v).split(',')).map((s) => s.trim()).filter(Boolean);
+            }
+            if (typeof val === 'string') {
+                return val.split(',').map((s) => s.trim()).filter(Boolean);
+            }
+            return [];
+        };
+
         const search = typeof req.query.search === 'string' ? req.query.search.trim() : '';
         const subscription = typeof req.query.subscription === 'string' ? req.query.subscription.trim() : 'all';
-        const status = typeof req.query.status === 'string' ? req.query.status.trim() : '';
+        const statuses = parseMultiParam(req.query.status);
         const premiumCode = typeof req.query.premiumCode === 'string' ? req.query.premiumCode.trim() : '';
         const name = typeof req.query.name === 'string' ? req.query.name.trim() : '';
         const phone = typeof req.query.phone === 'string' ? req.query.phone.trim() : '';
         const division = typeof req.query.division === 'string' ? req.query.division.trim() : '';
         const district = typeof req.query.district === 'string' ? req.query.district.trim() : '';
-        const thana = typeof req.query.thana === 'string' ? req.query.thana.trim() : '';
-        const pourosovaUnionWard = typeof req.query.pourosova_union_ward === 'string' ? req.query.pourosova_union_ward.trim() : '';
-        const currentArea = typeof req.query.currentArea === 'string' ? req.query.currentArea.trim() : '';
-        const uniCode = typeof req.query.uniCode === 'string' ? req.query.uniCode.trim() : '';
+        const thanas = parseMultiParam(req.query.thana);
+        const pourosovaUnionWards = parseMultiParam(req.query.pourosova_union_ward);
+        const currentAreas = parseMultiParam(req.query.currentArea);
+        const uniCodes = parseMultiParam(req.query.uniCode);
 
         const andConditions = [{ status: { $ne: 'suspended' } }];
 
-        if (uniCode) {
-            if (uniCode === 'Not Assigned') {
-                andConditions.push({
-                    $or: [
-                        { uniCode: null },
-                        { uniCode: '' },
-                        { uniCode: { $exists: false } },
-                    ],
-                });
-            } else {
-                andConditions.push({ uniCode: new RegExp(escapeRegex(uniCode), 'i') });
+        if (uniCodes.length > 0 && !uniCodes.some((u) => u.toLowerCase() === 'all')) {
+            const uniConditions = [];
+            if (uniCodes.includes('Not Assigned')) {
+                uniConditions.push(
+                    { uniCode: null },
+                    { uniCode: '' },
+                    { uniCode: { $exists: false } }
+                );
+            }
+            const assignedCodes = uniCodes.filter((u) => u !== 'Not Assigned');
+            if (assignedCodes.length > 0) {
+                uniConditions.push({ uniCode: { $in: assignedCodes.map((u) => new RegExp(escapeRegex(u), 'i')) } });
+            }
+            if (uniConditions.length === 1) {
+                andConditions.push(uniConditions[0]);
+            } else if (uniConditions.length > 1) {
+                andConditions.push({ $or: uniConditions });
             }
         }
 
-        if (status) {
-            andConditions.push({ status: new RegExp(`^${escapeRegex(status)}$`, 'i') });
+        if (statuses.length > 0) {
+            andConditions.push({
+                status: { $in: statuses.map((s) => new RegExp(`^${escapeRegex(s)}$`, 'i')) },
+            });
         }
 
         if (subscription === 'subscribed') {
@@ -418,32 +436,30 @@ router.get('/teacher/list', authMiddleware, requirePushPermission, async (req, r
             });
         }
 
-        if (thana) {
-            const thanaRegex = new RegExp(`^${escapeRegex(thana)}$`, 'i');
+        if (thanas.length > 0) {
             andConditions.push({
                 $or: [
-                    { thana: thanaRegex },
-                    { currentArea: new RegExp(escapeRegex(thana), 'i') },
+                    { thana: { $in: thanas.map((t) => new RegExp(`^${escapeRegex(t)}$`, 'i')) } },
+                    { currentArea: { $in: thanas.map((t) => new RegExp(escapeRegex(t), 'i')) } },
                 ],
             });
         }
 
-        if (pourosovaUnionWard) {
-            const unitRegex = new RegExp(`^${escapeRegex(pourosovaUnionWard)}$`, 'i');
+        if (pourosovaUnionWards.length > 0) {
             andConditions.push({
                 $or: [
-                    { pourosova_union_ward: unitRegex },
-                    { currentArea: new RegExp(escapeRegex(pourosovaUnionWard), 'i') },
+                    { pourosova_union_ward: { $in: pourosovaUnionWards.map((u) => new RegExp(`^${escapeRegex(u)}$`, 'i')) } },
+                    { currentArea: { $in: pourosovaUnionWards.map((u) => new RegExp(escapeRegex(u), 'i')) } },
                 ],
             });
         }
 
-        if (currentArea) {
-            const areaRegex = new RegExp(escapeRegex(currentArea), 'i');
+        if (currentAreas.length > 0) {
+            const areaRegexes = currentAreas.map((a) => new RegExp(escapeRegex(a), 'i'));
             andConditions.push({
                 $or: [
-                    { currentArea: areaRegex },
-                    { expectedTuitionAreas: areaRegex },
+                    { currentArea: { $in: areaRegexes } },
+                    { expectedTuitionAreas: { $in: areaRegexes } },
                 ],
             });
         }
