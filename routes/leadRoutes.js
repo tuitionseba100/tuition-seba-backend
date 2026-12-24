@@ -42,7 +42,8 @@ router.get('/getTableData', authMiddleware, async (req, res) => {
         const leads = await Lead.find(filter)
             .sort({ _id: -1 })
             .skip((page - 1) * limit)
-            .limit(limit);
+            .limit(limit)
+            .lean();
 
         res.json({
             data: leads,
@@ -59,12 +60,15 @@ router.get('/getTableData', authMiddleware, async (req, res) => {
 
 router.get('/today-followups', authMiddleware, async (req, res) => {
     try {
-        const startBD = moment.tz('Asia/Dhaka').startOf('day').toDate();
         const endBD = moment.tz('Asia/Dhaka').endOf('day').toDate();
 
         const leads = await Lead.find({
-            followUpDate: { $gte: startBD, $lte: endBD }
-        }).sort({ followUpDate: 1 });
+            followUpDate: { $gte: new Date('2025-01-01T00:00:00.000Z'), $lte: endBD },
+            status: { $not: /^(confirmed|cancel|cancelled|canceled|suspended)$/i }
+        })
+            .sort({ followUpDate: 1 })
+            .limit(500)
+            .lean();
 
         res.json(leads);
 
