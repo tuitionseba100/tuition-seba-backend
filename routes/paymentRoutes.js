@@ -8,11 +8,96 @@ const Attendance = require('../models/Attendance');
 const RefundPayment = require('../models/RefundPayment');
 const Expense = require('../models/Expense');
 const RegTeacher = require('../models/RegTeacher');
+const Phone = require('../models/Phone');
 const ServiceCharge = require('../models/ServiceCharge');
 const { authMiddleware, superadminOnly } = require('../middleware/auth');
 
 // Protect all payment routes with authentication
 router.use(authMiddleware);
+
+const STAGE2_ELIGIBLE_TEACHER_STATUSES = new Set(['verified', 'premium', 'elite']);
+
+const isTeacherEligibleForStage2FollowUp = async (premiumCode) => {
+    const code = String(premiumCode || '').trim();
+    if (!code) return false;
+    const teacher = await RegTeacher.findOne({ premiumCode: code }).select('status').lean();
+    if (!teacher?.status) return false;
+    return STAGE2_ELIGIBLE_TEACHER_STATUSES.has(String(teacher.status).trim().toLowerCase());
+};
+
+const normalizeBdPhoneVariants = (raw) => {
+    const cleaned = String(raw || '').replace(/[\s\-()]/g, '').trim();
+    if (!cleaned) return [];
+    const digits = cleaned.replace(/^\+/, '');
+    const variants = new Set([cleaned, digits]);
+    if (digits.startsWith('880') && digits.length >= 13) {
+        variants.add(digits.slice(2)); // 01...
+        variants.add(`+${digits}`);
+    } else if (digits.startsWith('01') && digits.length === 11) {
+        variants.add(`88${digits}`);
+        variants.add(`+88${digits}`);
+    }
+    return [...variants];
+};
+
+const attachTeacherStatusToPayments = async (payments) => {
+    if (!Array.isArray(payments) || payments.length === 0) return payments;
+    const codes = [...new Set(payments.map((p) => String(p.premiumCode || '').trim()).filter(Boolean))];
+    const phoneQuerySet = new Set();
+    payments.forEach((p) => {
+        normalizeBdPhoneVariants(p.tutorNumber).forEach((v) => phoneQuerySet.add(v));
+    });
+    const phoneQueries = [...phoneQuerySet];
+
+    const [teachers, phoneDocs] = await Promise.all([
+        codes.length > 0
+            ? RegTeacher.find({ premiumCode: { $in: codes } }).select('premiumCode status').lean()
+            : Promise.resolve([]),
+        phoneQueries.length > 0
+            ? Phone.find({ phone: { $in: phoneQueries } })
+                  .select('phone isSpam isBest isExpress isBestGuardian isBanned isActive')
+                  .lean()
+            : Promise.resolve([])
+    ]);
+
+    const statusMap = new Map();
+    teachers.forEach((t) => {
+        if (t.premiumCode) {
+            statusMap.set(String(t.premiumCode).trim(), t.status || '');
+        }
+    });
+
+    const phoneMap = new Map();
+    phoneDocs.forEach((doc) => {
+        const flags = {
+            isSpam: Boolean(doc.isSpam),
+            isBest: Boolean(doc.isBest),
+            isExpress: Boolean(doc.isExpress),
+            isBestGuardian: Boolean(doc.isBestGuardian),
+            isBanned: Boolean(doc.isBanned),
+            isActive: doc.isActive !== false
+        };
+        normalizeBdPhoneVariants(doc.phone).forEach((v) => {
+            if (!phoneMap.has(v)) phoneMap.set(v, flags);
+        });
+    });
+
+    return payments.map((p) => {
+        const variants = normalizeBdPhoneVariants(p.tutorNumber);
+        let phoneFlags = null;
+        for (const v of variants) {
+            if (phoneMap.has(v)) {
+                phoneFlags = phoneMap.get(v);
+                break;
+            }
+        }
+        return {
+            ...p,
+            teacherStatus: statusMap.get(String(p.premiumCode || '').trim()) || '',
+            phoneFlags
+        };
+    });
+};
 
 const getLeastAssignedPaymentUser = async (userList) => {
     if (!userList || userList.length === 0) return null;
@@ -143,6 +228,11 @@ router.post('/add', async (req, res) => {
             }
         }
 
+        const isFullyPaidCreate = String(paymentStatus || '').trim().toLowerCase() === 'fully paid';
+        const stage2EligibleOnCreate = isFullyPaidCreate
+            ? await isTeacherEligibleForStage2FollowUp(req.body.premiumCode)
+            : false;
+
         const newPayment = new Payment({
             tuitionCode,
             tuitionId,
@@ -187,7 +277,10 @@ router.post('/add', async (req, res) => {
             installmentComment2,
             installmentComment3,
             installmentComment4,
-            premiumCode: req.body.premiumCode || ''
+            premiumCode: req.body.premiumCode || '',
+            teacherFollowUpDate: new Date(`${moment().tz("Asia/Dhaka").add(15, 'days').format('YYYY-MM-DD')}T00:00:00.000Z`),
+            teacherFollowUpStage: (isFullyPaidCreate && stage2EligibleOnCreate) ? 'post_fully_paid' : 'post_create',
+            teacherFollowUpDone: false
         });
 
         await newPayment.save();
@@ -212,7 +305,38 @@ router.put('/edit/:id', async (req, res) => {
             return res.status(404).json({ message: 'Payment not found' });
         }
 
-        const updatedPayment = await Payment.findByIdAndUpdate(req.params.id, req.body, { new: true });
+        const wasFullyPaid = String(oldPayment.paymentStatus || '').trim().toLowerCase() === 'fully paid';
+        const isNowFullyPaid = String(req.body.paymentStatus || '').trim().toLowerCase() === 'fully paid';
+
+        let updateQuery = { ...req.body };
+        if (!wasFullyPaid && isNowFullyPaid) {
+            const effectiveCode = req.body.premiumCode !== undefined ? req.body.premiumCode : oldPayment.premiumCode;
+            const stage2Eligible = await isTeacherEligibleForStage2FollowUp(effectiveCode);
+            if (stage2Eligible) {
+                const next15Days = new Date(`${moment().tz("Asia/Dhaka").add(15, 'days').format('YYYY-MM-DD')}T00:00:00.000Z`);
+                updateQuery = {
+                    ...req.body,
+                    teacherFollowUpDate: next15Days,
+                    teacherFollowUpStage: 'post_fully_paid',
+                    teacherFollowUpDone: false,
+                    teacherFollowUpComment: ''
+                };
+                if (oldPayment.teacherFollowUpDate) {
+                    updateQuery.$push = {
+                        teacherFollowUps: {
+                            date: oldPayment.teacherFollowUpDate,
+                            stage: oldPayment.teacherFollowUpStage || 'post_create',
+                            comment: oldPayment.teacherFollowUpComment || '',
+                            takenBy: oldPayment.teacherFollowUpTakenBy || '',
+                            done: Boolean(oldPayment.teacherFollowUpDone),
+                            createdAt: new Date()
+                        }
+                    };
+                }
+            }
+        }
+
+        const updatedPayment = await Payment.findByIdAndUpdate(req.params.id, updateQuery, { new: true });
 
         const diff = getDifferences(oldPayment, updatedPayment.toObject());
         await logActivity(req, 'Edit', 'Payment', updatedPayment._id, {
@@ -244,6 +368,143 @@ router.delete('/delete/:id', async (req, res) => {
         });
 
         res.status(200).json({ message: 'Payment deleted successfully' });
+    } catch (err) {
+        res.status(500).json({ message: err.message });
+    }
+});
+
+router.get('/teacher-followups-today', authMiddleware, async (req, res) => {
+    try {
+        const { assignedTo, stage } = req.query;
+        const page = Math.max(1, parseInt(req.query.page, 10) || 1);
+        const limit = Math.min(100, Math.max(1, parseInt(req.query.limit, 10) || 50));
+        const skip = (page - 1) * limit;
+
+        const todayBD = moment.tz("Asia/Dhaka").format("YYYY-MM-DD");
+        const startSearch = new Date(`${todayBD}T00:00:00.000Z`);
+        const endSearch = new Date(moment.tz("Asia/Dhaka").endOf('day').format("YYYY-MM-DDTHH:mm:ss.SSS") + "Z");
+
+        const filter = {
+            teacherFollowUpDate: { $lte: endSearch },
+            teacherFollowUpDone: { $ne: true }
+        };
+        if (assignedTo) {
+            filter.assignedTo = assignedTo;
+        }
+        if (stage === 'post_create' || stage === 'post_fully_paid') {
+            filter.teacherFollowUpStage = stage;
+        }
+
+        const overdueFilter = {
+            ...filter,
+            teacherFollowUpDate: { $lt: startSearch }
+        };
+
+        const [payments, totalRecords, overdueCount] = await Promise.all([
+            Payment.find(filter)
+                .sort({ teacherFollowUpDate: 1, _id: 1 })
+                .skip(skip)
+                .limit(limit)
+                .lean(),
+            Payment.countDocuments(filter),
+            Payment.countDocuments(overdueFilter)
+        ]);
+
+        const paymentsWithStatus = await attachTeacherStatusToPayments(payments);
+
+        res.json({
+            payments: paymentsWithStatus,
+            totalRecords,
+            totalPages: Math.max(1, Math.ceil(totalRecords / limit)),
+            currentPage: page,
+            overdueCount
+        });
+    } catch (err) {
+        res.status(500).json({ message: err.message });
+    }
+});
+
+router.get('/teacher-followups-history', authMiddleware, async (req, res) => {
+    try {
+        const page = Math.max(1, parseInt(req.query.page, 10) || 1);
+        const limit = Math.min(100, Math.max(1, parseInt(req.query.limit, 10) || 50));
+        const skip = (page - 1) * limit;
+        const { stage } = req.query;
+        const filter =
+            stage === 'post_create' || stage === 'post_fully_paid'
+                ? {
+                      $or: [
+                          { teacherFollowUpStage: stage },
+                          { 'teacherFollowUps.stage': stage }
+                      ]
+                  }
+                : {
+                      $or: [
+                          { teacherFollowUpDone: true },
+                          { teacherFollowUpDate: { $ne: null } },
+                          { 'teacherFollowUps.0': { $exists: true } }
+                      ]
+                  };
+        const [payments, totalRecords] = await Promise.all([
+            Payment.find(filter)
+                .sort({ teacherFollowUpDate: -1, _id: -1 })
+                .skip(skip)
+                .limit(limit)
+                .lean(),
+            Payment.countDocuments(filter)
+        ]);
+        const paymentsWithStatus = await attachTeacherStatusToPayments(payments);
+
+        res.json({
+            payments: paymentsWithStatus,
+            totalRecords,
+            totalPages: Math.max(1, Math.ceil(totalRecords / limit)),
+            currentPage: page
+        });
+    } catch (err) {
+        res.status(500).json({ message: err.message });
+    }
+});
+
+router.put('/teacher-followup/:id', authMiddleware, async (req, res) => {
+    try {
+        const { teacherFollowUpDate, teacherFollowUpComment, teacherFollowUpDone, teacherFollowUpTakenBy } = req.body;
+        const oldPayment = await Payment.findById(req.params.id).lean();
+        if (!oldPayment) {
+            return res.status(404).json({ message: 'Payment not found' });
+        }
+        const updateDoc = {
+            teacherFollowUpDate: teacherFollowUpDate || null,
+            teacherFollowUpComment: teacherFollowUpComment ?? oldPayment.teacherFollowUpComment ?? '',
+            teacherFollowUpDone: Boolean(teacherFollowUpDone),
+            teacherFollowUpTakenBy: teacherFollowUpTakenBy || req.headers['x-user-name'] || oldPayment.teacherFollowUpTakenBy || '',
+            updatedBy: teacherFollowUpTakenBy || req.headers['x-user-name'] || oldPayment.updatedBy
+        };
+        const updatedPayment = await Payment.findByIdAndUpdate(
+            req.params.id,
+            {
+                $set: updateDoc,
+                $push: {
+                    teacherFollowUps: {
+                        date: updateDoc.teacherFollowUpDate,
+                        stage: oldPayment.teacherFollowUpStage || 'post_create',
+                        comment: updateDoc.teacherFollowUpComment,
+                        takenBy: updateDoc.teacherFollowUpTakenBy,
+                        done: updateDoc.teacherFollowUpDone,
+                        createdAt: new Date()
+                    }
+                }
+            },
+            { new: true }
+        );
+        await logActivity(req, 'Edit', 'Payment', updatedPayment._id, {
+            importantFields: {
+                tuitionCode: updatedPayment.tuitionCode,
+                teacherFollowUpStage: updatedPayment.teacherFollowUpStage,
+                teacherFollowUpDone: updatedPayment.teacherFollowUpDone
+            }
+        });
+        res.json(updatedPayment);
     } catch (err) {
         res.status(500).json({ message: err.message });
     }

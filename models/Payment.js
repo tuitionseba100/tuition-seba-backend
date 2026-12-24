@@ -47,13 +47,28 @@ const paymentSchema = new mongoose.Schema({
     installmentComment4: { type: String },
     premiumCode: { type: String },
     isVerified: { type: Boolean, default: false },
-    verifiedBy: { type: String }
+    verifiedBy: { type: String },
+    teacherFollowUpDate: { type: Date },
+    teacherFollowUpStage: { type: String }, // 'post_create' | 'post_fully_paid'
+    teacherFollowUpComment: { type: String },
+    teacherFollowUpDone: { type: Boolean, default: false },
+    teacherFollowUpTakenBy: { type: String },
+    teacherFollowUps: [{
+        date: { type: Date },
+        stage: { type: String },
+        comment: { type: String },
+        takenBy: { type: String },
+        done: { type: Boolean },
+        createdAt: { type: Date, default: Date.now }
+    }]
 });
 
 paymentSchema.index({ tutorNumber: 1, duePayment: 1 });
 paymentSchema.index({ premiumCode: 1, duePayment: 1 });
 paymentSchema.index({ paymentNumber: 1, duePayment: 1 });
 paymentSchema.index({ tuitionCode: 1 });
+paymentSchema.index({ teacherFollowUpDone: 1, teacherFollowUpDate: 1 });
+paymentSchema.index({ teacherFollowUpStage: 1, teacherFollowUpDone: 1, teacherFollowUpDate: 1 });
 
 const Payment = mongoose.model('Payment', paymentSchema);
 module.exports = Payment;
