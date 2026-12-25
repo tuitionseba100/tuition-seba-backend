@@ -55,7 +55,7 @@ const attachTeacherStatusToPayments = async (payments) => {
             : Promise.resolve([]),
         phoneQueries.length > 0
             ? Phone.find({ phone: { $in: phoneQueries } })
-                  .select('phone isSpam isBest isExpress isBestGuardian isBanned isActive')
+                  .select('phone note isSpam isBest isExpress isBestGuardian isBanned isActive')
                   .lean()
             : Promise.resolve([])
     ]);
@@ -70,6 +70,7 @@ const attachTeacherStatusToPayments = async (payments) => {
     const phoneMap = new Map();
     phoneDocs.forEach((doc) => {
         const flags = {
+            note: doc.note || '',
             isSpam: Boolean(doc.isSpam),
             isBest: Boolean(doc.isBest),
             isExpress: Boolean(doc.isExpress),
