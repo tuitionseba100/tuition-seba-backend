@@ -70,7 +70,7 @@ router.get('/available', async (req, res) => {
         const tuitions = await Tuition.find({ isPublish: true, isSoftDelete: false })
             .sort({ _id: -1 })
             .select(EXCLUDE_AVAILABLE_FIELDS)
-            .limit(400)
+            .limit(600)
             .lean();
 
         const result = tuitions.reverse();
@@ -94,7 +94,7 @@ router.get('/available-web', async (req, res) => {
         const tuitions = await Tuition.find({ isPublish: true, isSoftDelete: false })
             .sort({ _id: -1 })
             .select(EXCLUDE_AVAILABLE_FIELDS)
-            .limit(450)
+            .limit(600)
             .lean();
 
         availableCache.availableWeb = tuitions;
