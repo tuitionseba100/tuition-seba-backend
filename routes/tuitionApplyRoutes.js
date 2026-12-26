@@ -691,8 +691,8 @@ router.post('/add', async (req, res) => {
                 console.error('Error fetching tuition for auto feedback:', tErr);
                 return null;
             }),
-            (!regTeacherStatus && premiumCode)
-                ? RegTeacher.findOne({ premiumCode }).select('status').lean()
+            (premiumCode && (!regTeacherStatus || !req.body.uniCode))
+                ? RegTeacher.findOne({ premiumCode: String(premiumCode).trim() }).select('status uniCode').lean()
                 : Promise.resolve(null),
         ]);
 
@@ -770,7 +770,7 @@ router.post('/add', async (req, res) => {
             agentComment,
             isAppApply: true,
             regTeacherStatus: finalRegTeacherStatus || '',
-            uniCode: regTeacherDoc?.uniCode ? String(regTeacherDoc.uniCode).trim() : '',
+            uniCode: req.body.uniCode ? String(req.body.uniCode).trim() : (regTeacherDoc?.uniCode ? String(regTeacherDoc.uniCode).trim() : ''),
             followUpDate: finalFollowUpDate,
             followUpComment: finalFollowUpComment,
             isFollowUpDone: req.body.isFollowUpDone || false,
@@ -833,8 +833,8 @@ router.post('/add-web', applyLimiter, async (req, res) => {
                 console.error('Error fetching tuition for auto feedback:', tErr);
                 return null;
             }),
-            (!regTeacherStatus && premiumCode)
-                ? RegTeacher.findOne({ premiumCode }).select('status').lean()
+            (premiumCode && (!regTeacherStatus || !req.body.uniCode))
+                ? RegTeacher.findOne({ premiumCode: String(premiumCode).trim() }).select('status uniCode').lean()
                 : Promise.resolve(null),
         ]);
 
@@ -912,7 +912,7 @@ router.post('/add-web', applyLimiter, async (req, res) => {
             agentComment,
             isAppApply: false,
             regTeacherStatus: finalRegTeacherStatus || '',
-            uniCode: regTeacherDoc?.uniCode ? String(regTeacherDoc.uniCode).trim() : ''
+            uniCode: req.body.uniCode ? String(req.body.uniCode).trim() : (regTeacherDoc?.uniCode ? String(regTeacherDoc.uniCode).trim() : '')
         });
 
         await newApply.save();
