@@ -770,6 +770,7 @@ router.post('/add', async (req, res) => {
             agentComment,
             isAppApply: true,
             regTeacherStatus: finalRegTeacherStatus || '',
+            uniCode: regTeacherDoc?.uniCode ? String(regTeacherDoc.uniCode).trim() : '',
             followUpDate: finalFollowUpDate,
             followUpComment: finalFollowUpComment,
             isFollowUpDone: req.body.isFollowUpDone || false,
@@ -910,7 +911,8 @@ router.post('/add-web', applyLimiter, async (req, res) => {
             isExpress,
             agentComment,
             isAppApply: false,
-            regTeacherStatus: finalRegTeacherStatus || ''
+            regTeacherStatus: finalRegTeacherStatus || '',
+            uniCode: regTeacherDoc?.uniCode ? String(regTeacherDoc.uniCode).trim() : ''
         });
 
         await newApply.save();
@@ -1086,6 +1088,18 @@ router.put('/edit/:id', authMiddleware, async (req, res) => {
         let updatePayload = { ...req.body };
         if (updatePayload.followUpDate === '') {
             updatePayload.followUpDate = null;
+        }
+        if (req.body.premiumCode !== undefined) {
+            const nextPrem = String(req.body.premiumCode || '').trim();
+            const prevPrem = String(oldApply.premiumCode || '').trim();
+            if (nextPrem !== prevPrem) {
+                if (nextPrem) {
+                    const matchedTeacher = await RegTeacher.findOne({ premiumCode: nextPrem }).select('uniCode').lean();
+                    updatePayload.uniCode = matchedTeacher?.uniCode ? String(matchedTeacher.uniCode).trim() : '';
+                } else {
+                    updatePayload.uniCode = '';
+                }
+            }
         }
 
         if (req.body.status && req.body.status.toLowerCase() === 'cancelled by teacher') {

@@ -633,7 +633,7 @@ router.get('/alert-today', authMiddleware, async (req, res) => {
         }
 
         const tuitions = await Tuition.find(filter)
-            .select('tuitionCode status note comment1 comment2 guardianBehavior lastUpdateComment nextUpdateDate nextUpdateComment confirmationFollowUps assignedTo previousAssignedTo tutorNumber guardianNumber createdAt isPublish isUrgent isReviewDone tuitionType applyType isProposal isPaymentCreated createdBy updatedBy isSpamGuardian isBestGuardian tuitionCancelReason cancellationReason statusChangedAt')
+            .select('tuitionCode status note comment1 comment2 guardianBehavior lastUpdateComment nextUpdateDate nextUpdateComment confirmationFollowUps assignedTo previousAssignedTo tutorNumber guardianNumber createdAt updatedAt isPublish isGuardianSmsSent isGuardianNoResponseSmsSent isUrgent isReviewDone tuitionType applyType isProposal isPaymentCreated createdBy updatedBy isSpamGuardian isBestGuardian tuitionCancelReason cancellationReason statusChangedAt')
             .sort({ nextUpdateDate: 1 })
             .lean();
 

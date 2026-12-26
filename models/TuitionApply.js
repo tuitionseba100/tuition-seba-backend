@@ -24,6 +24,7 @@ const tuitionApplySchema = new mongoose.Schema({
     isAppApply: { type: Boolean, default: false },
     isCvSent: { type: Boolean, default: false },
     regTeacherStatus: { type: String, default: '' },
+    uniCode: { type: String, default: '' },
     appliedAt: { type: Date, default: Date.now },
     cancelledAt: { type: Date },
     followUpDate: { type: Date },

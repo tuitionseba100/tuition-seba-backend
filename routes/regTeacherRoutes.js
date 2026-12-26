@@ -1,5 +1,6 @@
 const express = require('express');
 const RegTeacher = require('../models/RegTeacher');
+const TuitionApply = require('../models/TuitionApply');
 const { logStatusChange } = require('../utils/statusLogger');
 const { logActivity, getDifferences } = require('../utils/activityLogger');
 const router = express.Router();
@@ -635,6 +636,14 @@ router.put('/edit/:id', authMiddleware, async (req, res) => {
             );
         }
 
+        if (updatedTeacher && updatedTeacher.premiumCode && String(oldTeacher.uniCode || '').trim() !== String(updatedTeacher.uniCode || '').trim()) {
+            const nextUni = updatedTeacher.uniCode ? String(updatedTeacher.uniCode).trim() : '';
+            TuitionApply.updateMany(
+                { premiumCode: String(updatedTeacher.premiumCode).trim() },
+                { $set: { uniCode: nextUni } }
+            ).catch(() => {});
+        }
+
         res.json(updatedTeacher);
     } catch (err) {
         res.status(500).json({ message: err.message });
@@ -674,6 +683,14 @@ router.put('/update-status/:id', authMiddleware, async (req, res) => {
                 { ...diff, importantFields: { premiumCode: updatedTeacher.premiumCode, phone: updatedTeacher.phone, status: updatedTeacher.status } },
                 req.headers['x-user-name'] || req.user?.username || req.user?.name || req.body.updatedBy || null
             );
+        }
+
+        if (updatedTeacher && updatedTeacher.premiumCode && String(oldTeacher.uniCode || '').trim() !== String(updatedTeacher.uniCode || '').trim()) {
+            const nextUni = updatedTeacher.uniCode ? String(updatedTeacher.uniCode).trim() : '';
+            TuitionApply.updateMany(
+                { premiumCode: String(updatedTeacher.premiumCode).trim() },
+                { $set: { uniCode: nextUni } }
+            ).catch(() => {});
         }
 
         res.json(updatedTeacher);
