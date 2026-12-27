@@ -69,7 +69,7 @@ router.get('/available', async (req, res) => {
 
         const tuitions = await Tuition.find({ isPublish: true, isSoftDelete: false })
             .sort({ _id: -1 })
-            .select(EXCLUDE_AVAILABLE_FIELDS)
+            .select(EXCLUDE_AVAILABLE_FIELDS.replace(' -isPublish', ''))
             .limit(600)
             .lean();
 
@@ -93,7 +93,7 @@ router.get('/available-web', async (req, res) => {
 
         const tuitions = await Tuition.find({ isPublish: true, isSoftDelete: false })
             .sort({ _id: -1 })
-            .select(EXCLUDE_AVAILABLE_FIELDS)
+            .select(EXCLUDE_AVAILABLE_FIELDS.replace(' -isPublish', ''))
             .limit(600)
             .lean();
 
@@ -118,7 +118,7 @@ router.get('/byCodePublic', async (req, res) => {
             tuitionCode: new RegExp(`^${escapeRegex(tuitionCode.trim())}$`, 'i'),
             isSoftDelete: { $ne: true }
         })
-            .select(EXCLUDE_AVAILABLE_FIELDS)
+            .select(EXCLUDE_AVAILABLE_FIELDS.replace(' -isPublish', ''))
             .lean();
 
         if (!tuition) {

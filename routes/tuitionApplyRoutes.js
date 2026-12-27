@@ -946,7 +946,7 @@ router.get('/appliedListByTuitionId', async (req, res) => {
     try {
         const appliedList = await TuitionApply.find(
             { tuitionId },
-            'premiumCode name phone academicYear institute department address appliedAt cancelledAt status isBanned isSpam isBest isExpress isAppApply isCvSent comment updatedBy agentComment commentForTeacher regTeacherStatus followUpDate followUpComment isFollowUpDone followUpTakenBy cancelCategory'
+            'premiumCode uniCode name phone academicYear institute department address appliedAt cancelledAt status isBanned isSpam isBest isExpress isAppApply isCvSent comment updatedBy agentComment commentForTeacher regTeacherStatus followUpDate followUpComment isFollowUpDone followUpTakenBy cancelCategory'
         ).sort({ appliedAt: -1 }).lean();
 
         const data = await enrichAppliesWithDue(appliedList);
