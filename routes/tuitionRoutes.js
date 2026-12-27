@@ -114,7 +114,10 @@ router.get('/byCodePublic', async (req, res) => {
         if (!tuitionCode) {
             return res.status(400).json({ message: 'Tuition code is required' });
         }
-        const tuition = await Tuition.findOne({ tuitionCode: tuitionCode.trim(), isSoftDelete: { $ne: true } })
+        const tuition = await Tuition.findOne({
+            tuitionCode: new RegExp(`^${escapeRegex(tuitionCode.trim())}$`, 'i'),
+            isSoftDelete: { $ne: true }
+        })
             .select(EXCLUDE_AVAILABLE_FIELDS)
             .lean();
 

@@ -319,7 +319,7 @@ router.post('/teacher/history', teacherHistoryLimiter, async (req, res) => {
         })
             .sort({ createdAt: -1 })
             .limit(maxItems)
-            .select('_id title body url createdAt')
+            .select('_id title body url tuitionCode createdAt')
             .lean();
 
         res.json({ success: true, notifications });
@@ -672,7 +672,7 @@ router.get('/teacher/history', authMiddleware, requirePushPermission, async (req
 // Admin Push Dashboard: Send push notification to a teacher by phone or premiumCode
 router.post('/teacher/send', authMiddleware, requirePushPermission, async (req, res) => {
     try {
-        const { phoneOrCode, title, body, url } = req.body || {};
+        const { phoneOrCode, title, body, url, tuitionCode } = req.body || {};
         if (
             typeof phoneOrCode !== 'string' ||
             typeof title !== 'string' ||
@@ -703,6 +703,7 @@ router.post('/teacher/send', authMiddleware, requirePushPermission, async (req, 
         let result = { tokenCount: 0, successCount: 0, failureCount: 0, errorMessage: '' };
         let status = 'no_token';
 
+        const safeTuitionCode = typeof tuitionCode === 'string' ? tuitionCode.trim().slice(0, 60) : '';
         if (tokens.length > 0) {
             result = await sendMulticastPush(
                 tokens,
@@ -712,6 +713,7 @@ router.post('/teacher/send', authMiddleware, requirePushPermission, async (req, 
                     data: {
                         type: 'teacher_chat',
                         url: safeUrl,
+                        ...(safeTuitionCode ? { tuitionCode: safeTuitionCode } : {}),
                     },
                 },
                 RegTeacher
@@ -724,6 +726,7 @@ router.post('/teacher/send', authMiddleware, requirePushPermission, async (req, 
         const log = await PushLog.create({
             sentBy: req.staffSender || 'Admin',
             teacherId: teacher._id,
+            tuitionCode: safeTuitionCode,
             teacherName: teacher.name || '',
             phone: teacher.phone || '',
             premiumCode: teacher.premiumCode || '',
@@ -958,6 +961,9 @@ router.post('/teacher/send-bulk', authMiddleware, requirePushPermission, async (
             }
         }
 
+        const safeTuitionId = tuitionId && mongoose.Types.ObjectId.isValid(String(tuitionId)) ? String(tuitionId) : null;
+        const safeTuitionCode = typeof tuitionCode === 'string' ? tuitionCode.trim().slice(0, 60) : '';
+
         const allTokens = teachers.flatMap((t) => (Array.isArray(t.fcmTokens) ? t.fcmTokens : []));
         let batchResult = { tokenCount: 0, successCount: 0, failureCount: 0, errorMessage: '', invalidTokens: [] };
         if (allTokens.length > 0) {
@@ -969,14 +975,12 @@ router.post('/teacher/send-bulk', authMiddleware, requirePushPermission, async (
                     data: {
                         type: 'teacher_chat',
                         url: safeUrl,
+                        ...(safeTuitionCode ? { tuitionCode: safeTuitionCode } : {}),
                     },
                 },
                 RegTeacher
             );
         }
-
-        const safeTuitionId = tuitionId && mongoose.Types.ObjectId.isValid(String(tuitionId)) ? String(tuitionId) : null;
-        const safeTuitionCode = typeof tuitionCode === 'string' ? tuitionCode.trim().slice(0, 60) : '';
 
         const logsToInsert = buildPushLogsForBatch(teachers, batchResult, {
             sentBy: req.staffSender || 'Admin',
@@ -1016,7 +1020,8 @@ router.post('/teacher/send-bulk', authMiddleware, requirePushPermission, async (
 // Admin Push Dashboard: Send push notification to ALL subscribed teachers matching filters (streamed in chunks of 500)
 router.post('/teacher/send-filtered', authMiddleware, requirePushPermission, async (req, res) => {
     try {
-        const { filters, title, body, url } = req.body || {};
+        const { filters, title, body, url, tuitionCode } = req.body || {};
+        const safeTuitionCode = typeof tuitionCode === 'string' ? tuitionCode.trim().slice(0, 60) : '';
         if (typeof title !== 'string' || typeof body !== 'string' || !title.trim() || !body.trim()) {
             return res.status(400).json({ message: 'Title and Message are required' });
         }
@@ -1073,6 +1078,7 @@ router.post('/teacher/send-filtered', authMiddleware, requirePushPermission, asy
                         data: {
                             type: 'teacher_chat',
                             url: safeUrl,
+                            ...(safeTuitionCode ? { tuitionCode: safeTuitionCode } : {}),
                         },
                     },
                     RegTeacher
@@ -1084,6 +1090,7 @@ router.post('/teacher/send-filtered', authMiddleware, requirePushPermission, asy
                 title: cleanTitle,
                 body: cleanBody,
                 url: safeUrl,
+                tuitionCode: safeTuitionCode,
             });
 
             if (logsToInsert.length > 0) {
