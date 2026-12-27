@@ -986,7 +986,7 @@ router.get('/getTuitionStatusesByPhone', async (req, res) => {
                 phone: normalizedPhone,
                 appliedAt: { $gte: twoMonthsAgo }
             },
-            '_id tuitionCode appliedAt status commentForTeacher phone'
+            '_id tuitionCode appliedAt status comment commentForTeacher phone'
         ).sort({ appliedAt: 1 }).lean();
 
         if (matchedTuitions.length === 0) {
