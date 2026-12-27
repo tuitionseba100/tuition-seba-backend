@@ -645,6 +645,7 @@ router.get('/teacher/history', authMiddleware, requirePushPermission, async (req
                 { title: regex },
                 { body: regex },
                 { sentBy: regex },
+                { tuitionCode: regex },
             ];
         }
 
