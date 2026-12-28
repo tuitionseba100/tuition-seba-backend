@@ -3,6 +3,8 @@ const express = require('express');
 const Tuition = require('../models/Tuition');
 const TuitionApply = require('../models/TuitionApply');
 const Phone = require('../models/Phone');
+const Payment = require('../models/Payment');
+const ServiceCharge = require('../models/ServiceCharge');
 const Settings = require('../models/Settings');
 const Attendance = require('../models/Attendance');
 const StatusHistory = require('../models/StatusHistory');
@@ -2146,13 +2148,111 @@ router.get('/:id/match-teachers', authMiddleware, async (req, res) => {
         const filter = andFilters.length > 0 ? { $and: andFilters } : {};
 
         const teachers = await RegTeacher.find(filter)
-            .select('name gender phone currentArea expectedTuitionAreas university department academicYear honorsDept honorsUniversity mastersDept mastersUniversity status premiumCode uniCode fcmTokens')
+            .select('name gender phone alternativePhone whatsapp currentArea expectedTuitionAreas university department academicYear honorsDept honorsUniversity mastersDept mastersUniversity status premiumCode uniCode fcmTokens isBanned isSpam isBest isExpress')
             .sort({ rating: -1, createdAt: -1 })
             .limit(2000)
             .lean();
 
-        // Fetch applications for this tuition to mark already applied teachers
-        const applications = await TuitionApply.find({ tuitionId: tuition._id }).select('phone premiumCode status').lean();
+        const to10Digits = (num) => {
+            if (!num) return '';
+            const d = num.toString().replace(/\D/g, '');
+            return d.length >= 10 ? d.slice(-10) : '';
+        };
+        const get10DigitVariants = (last10) => (
+            last10 ? [`0${last10}`, `880${last10}`, `+880${last10}`, last10] : []
+        );
+
+        const teacherPhoneSets = [];
+        const all10Set = new Set();
+        const allCodeSet = new Set();
+
+        teachers.forEach(t => {
+            const pSet = new Set();
+            [t.phone, t.alternativePhone, t.whatsapp].forEach(num => {
+                const k = to10Digits(num);
+                if (k) {
+                    pSet.add(k);
+                    all10Set.add(k);
+                }
+            });
+            const c = t.premiumCode ? t.premiumCode.toString().trim() : '';
+            if (c) allCodeSet.add(c);
+            teacherPhoneSets.push(pSet);
+        });
+
+        const allQueryPhones = [];
+        all10Set.forEach(k => {
+            get10DigitVariants(k).forEach(v => allQueryPhones.push(v));
+        });
+        const allCodes = Array.from(allCodeSet);
+
+        const paymentOr = [];
+        if (allQueryPhones.length > 0) paymentOr.push({ tutorNumber: { $in: allQueryPhones } });
+        if (allCodes.length > 0) paymentOr.push({ premiumCode: { $in: allCodes } });
+
+        const scOr = [];
+        if (allCodes.length > 0) scOr.push({ teacherCode: { $in: allCodes } });
+        if (allQueryPhones.length > 0) {
+            scOr.push({ personalPhone: { $in: allQueryPhones } });
+            scOr.push({ paymentNumber: { $in: allQueryPhones } });
+        }
+
+        const cancelOr = [];
+        if (allCodes.length > 0) cancelOr.push({ premiumCode: { $in: allCodes } });
+        if (allQueryPhones.length > 0) cancelOr.push({ phone: { $in: allQueryPhones } });
+
+        // Fetch applications, active TC dues, active SC dues, flagged Phone records, and cancelled applies in parallel
+        const [applications, paymentsWithDue, scsWithDue, flaggedPhones, cancelledApplies] = await Promise.all([
+            TuitionApply.find({ tuitionId: tuition._id }).select('phone premiumCode status').lean(),
+            paymentOr.length > 0
+                ? Payment.find({
+                    duePayment: { $nin: [null, undefined, '', '0'] },
+                    $or: paymentOr
+                }).select('tutorNumber premiumCode duePayment').lean()
+                : [],
+            scOr.length > 0
+                ? ServiceCharge.find({
+                    status: 'pending',
+                    amount: { $gt: 0 },
+                    $or: scOr
+                }).select('teacherCode personalPhone paymentNumber amount').lean()
+                : [],
+            allQueryPhones.length > 0
+                ? Phone.find({
+                    phone: { $in: allQueryPhones },
+                    $or: [
+                        { isBanned: true },
+                        { isSpam: true },
+                        { isBest: true },
+                        { isExpress: true },
+                        { isBestGuardian: true }
+                    ]
+                }).select('phone isBanned isSpam isBest isExpress isBestGuardian').lean()
+                : [],
+            cancelOr.length > 0
+                ? TuitionApply.find({
+                    status: { $in: ['cancelled by teacher', 'Cancelled by teacher', 'Cancelled By Teacher'] },
+                    $or: cancelOr
+                }).select('_id phone premiumCode').lean()
+                : []
+        ]);
+
+        const phoneToCancelledIdsMap = new Map();
+        const codeToCancelledIdsMap = new Map();
+        cancelledApplies.forEach(cDoc => {
+            const docId = cDoc._id.toString();
+            const k = to10Digits(cDoc.phone);
+            if (k) {
+                if (!phoneToCancelledIdsMap.has(k)) phoneToCancelledIdsMap.set(k, new Set());
+                phoneToCancelledIdsMap.get(k).add(docId);
+            }
+            const c = cDoc.premiumCode ? cDoc.premiumCode.toString().trim() : '';
+            if (c) {
+                if (!codeToCancelledIdsMap.has(c)) codeToCancelledIdsMap.set(c, new Set());
+                codeToCancelledIdsMap.get(c).add(docId);
+            }
+        });
+
         const phoneAppMap = new Map();
         const codeAppMap = new Map();
         applications.forEach(app => {
@@ -2160,10 +2260,63 @@ router.get('/:id/match-teachers', authMiddleware, async (req, res) => {
             if (app.premiumCode) codeAppMap.set(app.premiumCode.trim(), app.status || null);
         });
 
-        const teachersWithApplyStatus = teachers.map(teacher => {
+        const phoneToPaymentsMap = new Map();
+        const codeToPaymentsMap = new Map();
+        paymentsWithDue.forEach(p => {
+            const val = parseFloat((p.duePayment || '').toString().replace(/,/g, '').trim()) || 0;
+            if (val <= 0) return;
+            const id = p._id.toString();
+            const k = to10Digits(p.tutorNumber);
+            if (k) {
+                if (!phoneToPaymentsMap.has(k)) phoneToPaymentsMap.set(k, []);
+                phoneToPaymentsMap.get(k).push({ id, val });
+            }
+            const c = p.premiumCode ? p.premiumCode.toString().trim() : '';
+            if (c) {
+                if (!codeToPaymentsMap.has(c)) codeToPaymentsMap.set(c, []);
+                codeToPaymentsMap.get(c).push({ id, val });
+            }
+        });
+
+        const phoneToScMap = new Map();
+        const codeToScMap = new Map();
+        scsWithDue.forEach(sc => {
+            const val = parseFloat(sc.amount) || 0;
+            if (val <= 0) return;
+            const id = sc._id.toString();
+            const c = sc.teacherCode ? sc.teacherCode.toString().trim() : '';
+            if (c) {
+                if (!codeToScMap.has(c)) codeToScMap.set(c, []);
+                codeToScMap.get(c).push({ id, val });
+            }
+            [sc.personalPhone, sc.paymentNumber].forEach(ph => {
+                const k = to10Digits(ph);
+                if (k) {
+                    if (!phoneToScMap.has(k)) phoneToScMap.set(k, []);
+                    phoneToScMap.get(k).push({ id, val });
+                }
+            });
+        });
+
+        const phoneFlagsBy10 = new Map();
+        flaggedPhones.forEach(phDoc => {
+            const k = to10Digits(phDoc.phone);
+            if (!k) return;
+            const prev = phoneFlagsBy10.get(k) || { isBanned: false, isSpam: false, isBest: false, isExpress: false, isBestGuardian: false };
+            phoneFlagsBy10.set(k, {
+                isBanned: prev.isBanned || Boolean(phDoc.isBanned),
+                isSpam: prev.isSpam || Boolean(phDoc.isSpam),
+                isBest: prev.isBest || Boolean(phDoc.isBest),
+                isExpress: prev.isExpress || Boolean(phDoc.isExpress),
+                isBestGuardian: prev.isBestGuardian || Boolean(phDoc.isBestGuardian),
+            });
+        });
+
+        const teachersWithApplyStatus = teachers.map((teacher, idx) => {
             const cleanPhone = teacher.phone ? teacher.phone.trim() : '';
             const cleanCode = teacher.premiumCode ? teacher.premiumCode.trim() : '';
             const tokenCount = Array.isArray(teacher.fcmTokens) ? teacher.fcmTokens.length : 0;
+            const pSet = teacherPhoneSets[idx];
 
             let applicationStatus = null;
             if (cleanPhone && phoneAppMap.has(cleanPhone)) {
@@ -2172,13 +2325,86 @@ router.get('/:id/match-teachers', authMiddleware, async (req, res) => {
                 applicationStatus = codeAppMap.get(cleanCode);
             }
 
+            // Payment dues (deduplicated by payment _id)
+            const matchedPayments = new Map();
+            if (cleanCode && codeToPaymentsMap.has(cleanCode)) {
+                codeToPaymentsMap.get(cleanCode).forEach(item => {
+                    if (!matchedPayments.has(item.id)) matchedPayments.set(item.id, item.val);
+                });
+            }
+            pSet.forEach(k => {
+                if (phoneToPaymentsMap.has(k)) {
+                    phoneToPaymentsMap.get(k).forEach(item => {
+                        if (!matchedPayments.has(item.id)) matchedPayments.set(item.id, item.val);
+                    });
+                }
+            });
+            let dueAmount = 0;
+            matchedPayments.forEach(v => { dueAmount += v; });
+            const dueCount = matchedPayments.size;
+
+            // Service charge dues (deduplicated by sc _id)
+            const matchedScs = new Map();
+            if (cleanCode && codeToScMap.has(cleanCode)) {
+                codeToScMap.get(cleanCode).forEach(item => {
+                    if (!matchedScs.has(item.id)) matchedScs.set(item.id, item.val);
+                });
+            }
+            pSet.forEach(k => {
+                if (phoneToScMap.has(k)) {
+                    phoneToScMap.get(k).forEach(item => {
+                        if (!matchedScs.has(item.id)) matchedScs.set(item.id, item.val);
+                    });
+                }
+            });
+            let scDueAmount = 0;
+            matchedScs.forEach(v => { scDueAmount += v; });
+            const scDueCount = matchedScs.size;
+
+            // Phone / Teacher flags across phone, alternativePhone, whatsapp + RegTeacher flags
+            const phoneFlags = {
+                isBanned: Boolean(teacher.isBanned),
+                isSpam: Boolean(teacher.isSpam),
+                isBest: Boolean(teacher.isBest),
+                isExpress: Boolean(teacher.isExpress),
+                isBestGuardian: false,
+            };
+            pSet.forEach(k => {
+                const f = phoneFlagsBy10.get(k);
+                if (f) {
+                    if (f.isBanned) phoneFlags.isBanned = true;
+                    if (f.isSpam) phoneFlags.isSpam = true;
+                    if (f.isBest) phoneFlags.isBest = true;
+                    if (f.isExpress) phoneFlags.isExpress = true;
+                    if (f.isBestGuardian) phoneFlags.isBestGuardian = true;
+                }
+            });
+
+            const matchedCancelledIds = new Set();
+            if (cleanCode && codeToCancelledIdsMap.has(cleanCode)) {
+                codeToCancelledIdsMap.get(cleanCode).forEach(id => matchedCancelledIds.add(id));
+            }
+            pSet.forEach(k => {
+                if (phoneToCancelledIdsMap.has(k)) {
+                    phoneToCancelledIdsMap.get(k).forEach(id => matchedCancelledIds.add(id));
+                }
+            });
+
             const { fcmTokens, ...teacherSafe } = teacher;
             return {
                 ...teacherSafe,
                 tokenCount,
                 isSubscribed: tokenCount > 0,
                 hasApplied: applicationStatus !== null,
-                applicationStatus
+                applicationStatus,
+                hasDue: dueAmount > 0,
+                dueCount,
+                dueAmount,
+                hasScDue: scDueAmount > 0,
+                scDueCount,
+                scDueAmount,
+                phoneFlags,
+                cancelledCount: matchedCancelledIds.size,
             };
         });
 
