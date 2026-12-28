@@ -252,7 +252,10 @@ router.get('/alert-today', async (req, res) => {
         const endUTC = new Date(endOfDayBD.toLocaleString('en-US', { timeZone: 'UTC' }));
 
         const data = await Phone.find({
-            nextFollowUpDate: { $gte: startUTC, $lte: endUTC }
+            nextFollowUpDate: {
+                $gte: new Date('2024-12-01T00:00:00.000Z'),
+                $lte: endUTC
+            }
         }).sort({ nextFollowUpDate: 1 }).lean();
 
         res.json(data);

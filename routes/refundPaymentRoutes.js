@@ -169,18 +169,17 @@ router.get('/summary', authMiddleware, async (req, res) => {
 
 router.get('/alert-today', authMiddleware, async (req, res) => {
     try {
-        const startOfBDToday = moment.tz("Asia/Dhaka").startOf('day');
         const endOfBDToday = moment.tz("Asia/Dhaka").endOf('day');
 
-        const startSearch = startOfBDToday.format("YYYY-MM-DDTHH:mm:ss.SSS") + "Z";
         const endSearch = endOfBDToday.format("YYYY-MM-DDTHH:mm:ss.SSS") + "Z";
 
         const data = await RefundPayment.find({
             returnDate: {
-                $gte: new Date(startSearch),
+                $gte: new Date('2024-12-01T00:00:00.000Z'),
                 $lte: new Date(endSearch)
-            }
-        }).sort({ requestedAt: -1 }).lean();
+            },
+            status: { $not: /^(completed|rejected|adjusted|cancel|cancelled|canceled)$/i }
+        }).sort({ returnDate: 1, requestedAt: -1 }).lean();
 
         const scDataList = await ServiceCharge.find({ referenceId: { $in: data.map(d => d._id) } }).lean();
         const scMap = {};
@@ -198,6 +197,51 @@ router.get('/alert-today', authMiddleware, async (req, res) => {
         });
 
         res.json(data);
+    } catch (err) {
+        res.status(500).json({ message: err.message });
+    }
+});
+
+router.post('/auto-migrate', authMiddleware, async (req, res) => {
+    try {
+        const { refundIds } = req.body;
+
+        if (!refundIds || !Array.isArray(refundIds) || refundIds.length === 0) {
+            return res.status(400).json({ message: 'No refund IDs provided' });
+        }
+
+        const results = [];
+        for (const id of refundIds) {
+            const refund = await RefundPayment.findById(id);
+            if (!refund) continue;
+
+            const oldRefund = refund.toObject();
+
+            const currentReturn = refund.returnDate ? moment(refund.returnDate) : moment();
+            let nextDay = currentReturn.clone().add(1, 'day');
+            const endOfToday = moment.tz("Asia/Dhaka").endOf('day');
+            if (nextDay.isSameOrBefore(endOfToday)) {
+                nextDay = moment.tz("Asia/Dhaka").add(1, 'day').startOf('day');
+            }
+
+            refund.returnDate = nextDay.toDate();
+            refund.updatedBy = 'auto migration';
+            await refund.save();
+
+            const diff = getDifferences(oldRefund, refund.toObject());
+            await logActivity(req, 'Edit', 'RefundPayment', refund._id, {
+                ...diff,
+                importantFields: { tuitionCode: refund.tuitionCode }
+            }, 'auto migration');
+
+            results.push(refund._id);
+        }
+
+        res.json({
+            success: true,
+            message: `${results.length} refund follow-up(s) migrated to tomorrow!`,
+            migratedCount: results.length
+        });
     } catch (err) {
         res.status(500).json({ message: err.message });
     }
