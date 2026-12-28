@@ -1052,6 +1052,28 @@ router.get('/route-report', async (req, res) => {
             processPaymentSet(payment.paymentReceivedDate2, payment.paymentType2, payment.receivedTk2);
             processPaymentSet(payment.paymentReceivedDate3, payment.paymentType3, payment.receivedTk3);
             processPaymentSet(payment.paymentReceivedDate4, payment.paymentType4, payment.receivedTk4);
+
+            const discountVal = parseFloat(payment.discount) || 0;
+            if (discountVal > 0) {
+                const candidateDates = [
+                    payment.paymentReceivedDate,
+                    payment.paymentReceivedDate2,
+                    payment.paymentReceivedDate3,
+                    payment.paymentReceivedDate4
+                ].filter(Boolean);
+                const matchingDate = candidateDates.find((d) => {
+                    const dt = new Date(d);
+                    if (isNaN(dt.getTime())) return false;
+                    if (startUTC && endUTC) return dt >= startUTC && dt <= endUTC;
+                    return true;
+                });
+                if (matchingDate) {
+                    const dateString = moment.utc(new Date(matchingDate)).format('YYYY-MM-DD');
+                    const entry = getOrCreateDateEntry(dateString);
+                    entry.discountAmount += discountVal;
+                    entry.discountCount += 1;
+                }
+            }
         });
 
         cursor.on('end', () => {
@@ -1357,7 +1379,7 @@ router.get('/overall-report', authMiddleware, superadminOnly, async (req, res) =
 
         // 1. Stream Payments
         const paymentCursor = Payment.find(query)
-            .select('paymentReceivedDate paymentReceivedDate2 paymentReceivedDate3 paymentReceivedDate4 paymentType paymentType2 paymentType3 paymentType4 receivedTk receivedTk2 receivedTk3 receivedTk4')
+            .select('paymentReceivedDate paymentReceivedDate2 paymentReceivedDate3 paymentReceivedDate4 paymentType paymentType2 paymentType3 paymentType4 receivedTk receivedTk2 receivedTk3 receivedTk4 discount')
             .lean()
             .cursor();
 
@@ -1367,6 +1389,8 @@ router.get('/overall-report', authMiddleware, superadminOnly, async (req, res) =
                     date: dateString,
                     paymentAmount: 0,
                     paymentCount: 0,
+                    discountAmount: 0,
+                    discountCount: 0,
                     refundAmount: 0,
                     refundCount: 0,
                     expenseAmount: 0,
@@ -1402,6 +1426,28 @@ router.get('/overall-report', authMiddleware, superadminOnly, async (req, res) =
             processPaymentSet(payment.paymentReceivedDate2, payment.paymentType2, payment.receivedTk2);
             processPaymentSet(payment.paymentReceivedDate3, payment.paymentType3, payment.receivedTk3);
             processPaymentSet(payment.paymentReceivedDate4, payment.paymentType4, payment.receivedTk4);
+
+            const discountVal = parseFloat(payment.discount) || 0;
+            if (discountVal > 0) {
+                const candidateDates = [
+                    payment.paymentReceivedDate,
+                    payment.paymentReceivedDate2,
+                    payment.paymentReceivedDate3,
+                    payment.paymentReceivedDate4
+                ].filter(Boolean);
+                const matchingDate = candidateDates.find((d) => {
+                    const dt = new Date(d);
+                    if (isNaN(dt.getTime())) return false;
+                    if (startUTC && endUTC) return dt >= startUTC && dt <= endUTC;
+                    return true;
+                });
+                if (matchingDate) {
+                    const dateString = moment.utc(new Date(matchingDate)).format('YYYY-MM-DD');
+                    const entry = getOrCreateDateEntry(dateString);
+                    entry.discountAmount += discountVal;
+                    entry.discountCount += 1;
+                }
+            }
         });
 
         await new Promise((resolve, reject) => {
@@ -1543,6 +1589,8 @@ router.get('/overall-report', authMiddleware, superadminOnly, async (req, res) =
             data: dateArray,
             totalPaymentAmount: dateArray.reduce((sum, item) => sum + item.paymentAmount, 0),
             totalPaymentCount: dateArray.reduce((sum, item) => sum + item.paymentCount, 0),
+            totalDiscountAmount: dateArray.reduce((sum, item) => sum + item.discountAmount, 0),
+            totalDiscountCount: dateArray.reduce((sum, item) => sum + item.discountCount, 0),
             totalRefundAmount: dateArray.reduce((sum, item) => sum + item.refundAmount, 0),
             totalRefundCount: dateArray.reduce((sum, item) => sum + item.refundCount, 0),
             totalExpenseAmount: dateArray.reduce((sum, item) => sum + item.expenseAmount, 0),
