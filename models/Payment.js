@@ -34,6 +34,7 @@ const paymentSchema = new mongoose.Schema({
     tuitionSalary: { type: String },
     totalPaymentTk: { type: String }, //total payment tk
     discount: { type: String },
+    discountDate: { type: Date },
     comment1: { type: String },
     comment2: { type: String },
     comment3: { type: String },

@@ -181,6 +181,7 @@ router.post('/add', async (req, res) => {
         tuitionSalary,
         totalPaymentTk,
         discount,
+        discountDate,
         comment1,
         comment2,
         comment3,
@@ -234,6 +235,11 @@ router.post('/add', async (req, res) => {
             ? await isTeacherEligibleForStage2FollowUp(req.body.premiumCode)
             : false;
 
+        const parsedDiscountCreate = parseFloat(discount) || 0;
+        const resolvedDiscountDateCreate = parsedDiscountCreate > 0
+            ? (discountDate ? new Date(discountDate) : new Date(`${moment().tz("Asia/Dhaka").format('YYYY-MM-DDTHH:mm:ss.SSS')}Z`))
+            : null;
+
         const newPayment = new Payment({
             tuitionCode,
             tuitionId,
@@ -266,6 +272,7 @@ router.post('/add', async (req, res) => {
             tuitionSalary,
             totalPaymentTk,
             discount,
+            discountDate: resolvedDiscountDateCreate,
             createdAt: moment().tz("Asia/Dhaka").format('M/D/YYYY, h:mm:ss A'),
             comment1,
             comment2,
@@ -310,6 +317,17 @@ router.put('/edit/:id', async (req, res) => {
         const isNowFullyPaid = String(req.body.paymentStatus || '').trim().toLowerCase() === 'fully paid';
 
         let updateQuery = { ...req.body };
+        if (req.body.discount !== undefined) {
+            const oldDiscountVal = parseFloat(oldPayment.discount) || 0;
+            const newDiscountVal = parseFloat(req.body.discount) || 0;
+            if (req.body.discountDate !== undefined) {
+                updateQuery.discountDate = req.body.discountDate ? new Date(req.body.discountDate) : null;
+            } else if (newDiscountVal > 0 && newDiscountVal !== oldDiscountVal) {
+                updateQuery.discountDate = new Date(`${moment().tz("Asia/Dhaka").format('YYYY-MM-DDTHH:mm:ss.SSS')}Z`);
+            } else if (newDiscountVal <= 0) {
+                updateQuery.discountDate = null;
+            }
+        }
         if (!wasFullyPaid && isNowFullyPaid) {
             const effectiveCode = req.body.premiumCode !== undefined ? req.body.premiumCode : oldPayment.premiumCode;
             const stage2Eligible = await isTeacherEligibleForStage2FollowUp(effectiveCode);
@@ -1002,7 +1020,8 @@ router.get('/route-report', async (req, res) => {
                     { paymentReceivedDate: { $gte: startUTC, $lte: endUTC } },
                     { paymentReceivedDate2: { $gte: startUTC, $lte: endUTC } },
                     { paymentReceivedDate3: { $gte: startUTC, $lte: endUTC } },
-                    { paymentReceivedDate4: { $gte: startUTC, $lte: endUTC } }
+                    { paymentReceivedDate4: { $gte: startUTC, $lte: endUTC } },
+                    { discountDate: { $gte: startUTC, $lte: endUTC } }
                 ]
             };
         }
@@ -1052,28 +1071,6 @@ router.get('/route-report', async (req, res) => {
             processPaymentSet(payment.paymentReceivedDate2, payment.paymentType2, payment.receivedTk2);
             processPaymentSet(payment.paymentReceivedDate3, payment.paymentType3, payment.receivedTk3);
             processPaymentSet(payment.paymentReceivedDate4, payment.paymentType4, payment.receivedTk4);
-
-            const discountVal = parseFloat(payment.discount) || 0;
-            if (discountVal > 0) {
-                const candidateDates = [
-                    payment.paymentReceivedDate,
-                    payment.paymentReceivedDate2,
-                    payment.paymentReceivedDate3,
-                    payment.paymentReceivedDate4
-                ].filter(Boolean);
-                const matchingDate = candidateDates.find((d) => {
-                    const dt = new Date(d);
-                    if (isNaN(dt.getTime())) return false;
-                    if (startUTC && endUTC) return dt >= startUTC && dt <= endUTC;
-                    return true;
-                });
-                if (matchingDate) {
-                    const dateString = moment.utc(new Date(matchingDate)).format('YYYY-MM-DD');
-                    const entry = getOrCreateDateEntry(dateString);
-                    entry.discountAmount += discountVal;
-                    entry.discountCount += 1;
-                }
-            }
         });
 
         cursor.on('end', () => {
@@ -1123,7 +1120,8 @@ router.get('/date-details', authMiddleware, superadminOnly, async (req, res) => 
                     { paymentReceivedDate: { $gte: startUTC, $lte: endUTC } },
                     { paymentReceivedDate2: { $gte: startUTC, $lte: endUTC } },
                     { paymentReceivedDate3: { $gte: startUTC, $lte: endUTC } },
-                    { paymentReceivedDate4: { $gte: startUTC, $lte: endUTC } }
+                    { paymentReceivedDate4: { $gte: startUTC, $lte: endUTC } },
+                    { discountDate: { $gte: startUTC, $lte: endUTC } }
                 ]
             };
 
@@ -1245,7 +1243,8 @@ router.get('/date-details', authMiddleware, superadminOnly, async (req, res) => 
                     { paymentReceivedDate: { $gte: startUTC, $lte: endUTC } },
                     { paymentReceivedDate2: { $gte: startUTC, $lte: endUTC } },
                     { paymentReceivedDate3: { $gte: startUTC, $lte: endUTC } },
-                    { paymentReceivedDate4: { $gte: startUTC, $lte: endUTC } }
+                    { paymentReceivedDate4: { $gte: startUTC, $lte: endUTC } },
+                    { discountDate: { $gte: startUTC, $lte: endUTC } }
                 ]
             };
             const payments = await Payment.find(payQuery).lean();
@@ -1365,7 +1364,8 @@ router.get('/overall-report', authMiddleware, superadminOnly, async (req, res) =
                     { paymentReceivedDate: { $gte: startUTC, $lte: endUTC } },
                     { paymentReceivedDate2: { $gte: startUTC, $lte: endUTC } },
                     { paymentReceivedDate3: { $gte: startUTC, $lte: endUTC } },
-                    { paymentReceivedDate4: { $gte: startUTC, $lte: endUTC } }
+                    { paymentReceivedDate4: { $gte: startUTC, $lte: endUTC } },
+                    { discountDate: { $gte: startUTC, $lte: endUTC } }
                 ]
             };
 
@@ -1379,7 +1379,7 @@ router.get('/overall-report', authMiddleware, superadminOnly, async (req, res) =
 
         // 1. Stream Payments
         const paymentCursor = Payment.find(query)
-            .select('paymentReceivedDate paymentReceivedDate2 paymentReceivedDate3 paymentReceivedDate4 paymentType paymentType2 paymentType3 paymentType4 receivedTk receivedTk2 receivedTk3 receivedTk4 discount')
+            .select('paymentReceivedDate paymentReceivedDate2 paymentReceivedDate3 paymentReceivedDate4 paymentType paymentType2 paymentType3 paymentType4 receivedTk receivedTk2 receivedTk3 receivedTk4 discount discountDate')
             .lean()
             .cursor();
 
@@ -1428,21 +1428,10 @@ router.get('/overall-report', authMiddleware, superadminOnly, async (req, res) =
             processPaymentSet(payment.paymentReceivedDate4, payment.paymentType4, payment.receivedTk4);
 
             const discountVal = parseFloat(payment.discount) || 0;
-            if (discountVal > 0) {
-                const candidateDates = [
-                    payment.paymentReceivedDate,
-                    payment.paymentReceivedDate2,
-                    payment.paymentReceivedDate3,
-                    payment.paymentReceivedDate4
-                ].filter(Boolean);
-                const matchingDate = candidateDates.find((d) => {
-                    const dt = new Date(d);
-                    if (isNaN(dt.getTime())) return false;
-                    if (startUTC && endUTC) return dt >= startUTC && dt <= endUTC;
-                    return true;
-                });
-                if (matchingDate) {
-                    const dateString = moment.utc(new Date(matchingDate)).format('YYYY-MM-DD');
+            if (discountVal > 0 && payment.discountDate) {
+                const dt = new Date(payment.discountDate);
+                if (!isNaN(dt.getTime()) && (!startUTC || !endUTC || (dt >= startUTC && dt <= endUTC))) {
+                    const dateString = moment.utc(dt).format('YYYY-MM-DD');
                     const entry = getOrCreateDateEntry(dateString);
                     entry.discountAmount += discountVal;
                     entry.discountCount += 1;
