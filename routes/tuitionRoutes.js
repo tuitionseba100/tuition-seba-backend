@@ -2146,7 +2146,7 @@ router.get('/:id/match-teachers', authMiddleware, async (req, res) => {
         const filter = andFilters.length > 0 ? { $and: andFilters } : {};
 
         const teachers = await RegTeacher.find(filter)
-            .select('name gender phone currentArea expectedTuitionAreas university department academicYear status premiumCode uniCode fcmTokens')
+            .select('name gender phone currentArea expectedTuitionAreas university department academicYear honorsDept honorsUniversity mastersDept mastersUniversity status premiumCode uniCode fcmTokens')
             .sort({ rating: -1, createdAt: -1 })
             .limit(2000)
             .lean();
