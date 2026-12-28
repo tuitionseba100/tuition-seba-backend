@@ -43,6 +43,8 @@ tuitionApplySchema.index({ tuitionCode: 1, appliedAt: -1 });
 tuitionApplySchema.index({ phone: 1 });
 tuitionApplySchema.index({ tuitionId: 1, appliedAt: -1 });
 tuitionApplySchema.index({ followUpDate: 1 });
+tuitionApplySchema.index({ premiumCode: 1, status: 1 });
+tuitionApplySchema.index({ phone: 1, status: 1 });
 
 const TuitionApply = mongoose.model('TuitionApply', tuitionApplySchema);
 module.exports = TuitionApply;

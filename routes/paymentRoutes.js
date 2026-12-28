@@ -317,6 +317,8 @@ router.put('/edit/:id', async (req, res) => {
         const isNowFullyPaid = String(req.body.paymentStatus || '').trim().toLowerCase() === 'fully paid';
 
         let updateQuery = { ...req.body };
+        delete updateQuery._id;
+        delete updateQuery.__v;
         if (req.body.discount !== undefined) {
             const oldDiscountVal = parseFloat(oldPayment.discount) || 0;
             const newDiscountVal = parseFloat(req.body.discount) || 0;
@@ -334,13 +336,14 @@ router.put('/edit/:id', async (req, res) => {
             if (stage2Eligible) {
                 const next15Days = new Date(`${moment().tz("Asia/Dhaka").add(15, 'days').format('YYYY-MM-DD')}T00:00:00.000Z`);
                 updateQuery = {
-                    ...req.body,
+                    ...updateQuery,
                     teacherFollowUpDate: next15Days,
                     teacherFollowUpStage: 'post_fully_paid',
                     teacherFollowUpDone: false,
                     teacherFollowUpComment: ''
                 };
                 if (oldPayment.teacherFollowUpDate) {
+                    delete updateQuery.teacherFollowUps;
                     updateQuery.$push = {
                         teacherFollowUps: {
                             date: oldPayment.teacherFollowUpDate,

@@ -53,7 +53,7 @@ function getPhoneVariations(phone) {
  * Cross-references teacher's identity (premiumCode) and contact numbers (phone, whatsapp, alternativePhone)
  * from RegTeacher, and checks Payment dues and Service Charge pending dues by both premiumCode/teacherCode and phone numbers.
  */
-async function enrichAppliesWithDue(applyList) {
+async function enrichAppliesWithDue(applyList, { includeCancelledCount = false } = {}) {
     if (!Array.isArray(applyList) || applyList.length === 0) {
         return [];
     }
@@ -170,8 +170,16 @@ async function enrichAppliesWithDue(applyList) {
         scOr.push({ paymentNumber: { $in: allPaymentQueryPhones } });
     }
 
-    // 6. Query Payment and ServiceCharge collections for active dues
-    const [paymentsWithDue, scsWithDue] = await Promise.all([
+    const cancelOr = [];
+    if (allPaymentQueryCodes.length > 0) {
+        cancelOr.push({ premiumCode: { $in: allPaymentQueryCodes } });
+    }
+    if (allPaymentQueryPhones.length > 0) {
+        cancelOr.push({ phone: { $in: allPaymentQueryPhones } });
+    }
+
+    // 6. Query Payment, ServiceCharge, and Cancelled TuitionApply collections
+    const [paymentsWithDue, scsWithDue, cancelledApplies] = await Promise.all([
         paymentOr.length > 0
             ? Payment.find({
                 duePayment: { $nin: [null, undefined, '', '0'] },
@@ -184,8 +192,30 @@ async function enrichAppliesWithDue(applyList) {
                 amount: { $gt: 0 },
                 $or: scOr
             }).select('teacherCode personalPhone paymentNumber amount').lean()
+            : [],
+        (includeCancelledCount && cancelOr.length > 0)
+            ? TuitionApply.find({
+                status: { $in: ['cancelled by teacher', 'Cancelled by teacher', 'Cancelled By Teacher'] },
+                $or: cancelOr
+            }).select('_id phone premiumCode').lean()
             : []
     ]);
+
+    const phoneToCancelledIdsMap = new Map();
+    const codeToCancelledIdsMap = new Map();
+    cancelledApplies.forEach(cDoc => {
+        const docId = cDoc._id.toString();
+        const k = to10Digits(cDoc.phone);
+        if (k) {
+            if (!phoneToCancelledIdsMap.has(k)) phoneToCancelledIdsMap.set(k, new Set());
+            phoneToCancelledIdsMap.get(k).add(docId);
+        }
+        const c = cDoc.premiumCode ? cDoc.premiumCode.toString().trim() : '';
+        if (c) {
+            if (!codeToCancelledIdsMap.has(c)) codeToCancelledIdsMap.set(c, new Set());
+            codeToCancelledIdsMap.get(c).add(docId);
+        }
+    });
 
     // 7. Map each payment to its 10-digit tutorNumber and premiumCode
     const phoneToPaymentsMap = new Map();
@@ -311,6 +341,22 @@ async function enrichAppliesWithDue(applyList) {
         const scDueCount = matchedScMap.size;
         const hasScDue = scDueAmount > 0;
 
+        let cancelledCount = 0;
+        if (includeCancelledCount) {
+            const matchedCancelledIds = new Set();
+            codeSet.forEach(c => {
+                if (codeToCancelledIdsMap.has(c)) {
+                    codeToCancelledIdsMap.get(c).forEach(id => matchedCancelledIds.add(id));
+                }
+            });
+            phoneSet.forEach(k => {
+                if (phoneToCancelledIdsMap.has(k)) {
+                    phoneToCancelledIdsMap.get(k).forEach(id => matchedCancelledIds.add(id));
+                }
+            });
+            cancelledCount = matchedCancelledIds.size;
+        }
+
         let regTeacherStatus = apply.regTeacherStatus || '';
         let isBanned = !!apply.isBanned;
         let isSpam = !!apply.isSpam;
@@ -353,7 +399,8 @@ async function enrichAppliesWithDue(applyList) {
             dueCount,
             hasScDue,
             scDueAmount,
-            scDueCount
+            scDueCount,
+            ...(includeCancelledCount ? { cancelledCount } : {})
         };
     });
 }
@@ -372,7 +419,7 @@ router.get('/alert-today', authMiddleware, async (req, res) => {
             .sort({ followUpDate: 1 })
             .lean();
 
-        const enrichedRecords = await enrichAppliesWithDue(records);
+        const enrichedRecords = await enrichAppliesWithDue(records, { includeCancelledCount: true });
 
         res.json(enrichedRecords);
     } catch (err) {
@@ -437,8 +484,9 @@ router.get('/getTableData', authMiddleware, async (req, res) => {
 
         const tuitionCodes = [...new Set(applyList.map(a => a.tuitionCode).filter(Boolean))];
 
+        const isCancelledQuery = String(status || '').trim().toLowerCase() === 'cancelled by teacher';
         const [enrichedApplies, tuitions] = await Promise.all([
-            enrichAppliesWithDue(applyList),
+            enrichAppliesWithDue(applyList, { includeCancelledCount: isCancelledQuery }),
             tuitionCodes.length > 0
                 ? Tuition.find({ tuitionCode: { $in: tuitionCodes } })
                     .select('tuitionCode status')
@@ -464,6 +512,94 @@ router.get('/getTableData', authMiddleware, async (req, res) => {
             totalPages: Math.ceil(total / limit),
             totalRecords: total
         });
+    } catch (err) {
+        res.status(500).json({ message: err.message });
+    }
+});
+
+router.get('/cancelled-history', authMiddleware, async (req, res) => {
+    try {
+        const cleanCode = String(req.query.premiumCode || '').trim();
+        const cleanPhone = String(req.query.phone || '').trim();
+
+        if (!cleanCode && !cleanPhone) {
+            return res.json({ data: [] });
+        }
+
+        const phoneSet = new Set();
+        const codeSet = new Set();
+        if (cleanCode) codeSet.add(cleanCode);
+
+        const to10Digits = (num) => {
+            if (!num) return '';
+            const d = num.toString().replace(/\D/g, '');
+            return d.length >= 10 ? d.slice(-10) : '';
+        };
+
+        const p10 = to10Digits(cleanPhone);
+        if (p10) phoneSet.add(p10);
+
+        const teacherOr = [];
+        if (cleanCode) teacherOr.push({ premiumCode: cleanCode });
+        if (cleanPhone) {
+            const vars = getPhoneVariations(cleanPhone);
+            if (vars.length > 0) {
+                teacherOr.push({ phone: { $in: vars } });
+                teacherOr.push({ whatsapp: { $in: vars } });
+                teacherOr.push({ alternativePhone: { $in: vars } });
+            }
+        }
+
+        if (teacherOr.length > 0) {
+            const teachers = await RegTeacher.find({ $or: teacherOr })
+                .select('premiumCode phone whatsapp alternativePhone')
+                .lean();
+            teachers.forEach(t => {
+                if (t.premiumCode) codeSet.add(String(t.premiumCode).trim());
+                [t.phone, t.whatsapp, t.alternativePhone].forEach(num => {
+                    const k = to10Digits(num);
+                    if (k) phoneSet.add(k);
+                });
+            });
+        }
+
+        const cancelOr = [];
+        if (codeSet.size > 0) {
+            cancelOr.push({ premiumCode: { $in: Array.from(codeSet) } });
+        }
+        if (phoneSet.size > 0) {
+            const phoneVars = [...new Set(Array.from(phoneSet).flatMap(k => getPhoneVariations(k)))];
+            if (phoneVars.length > 0) {
+                cancelOr.push({ phone: { $in: phoneVars } });
+            }
+        }
+
+        if (cancelOr.length === 0) {
+            return res.json({ data: [] });
+        }
+
+        const records = await TuitionApply.find({
+            status: { $in: ['cancelled by teacher', 'Cancelled by teacher', 'Cancelled By Teacher'] },
+            $or: cancelOr
+        })
+            .sort({ cancelledAt: -1, appliedAt: -1 })
+            .lean();
+
+        const tuitionCodes = [...new Set(records.map(r => r.tuitionCode).filter(Boolean))];
+        const tuitions = tuitionCodes.length > 0
+            ? await Tuition.find({ tuitionCode: { $in: tuitionCodes } }).select('tuitionCode status').lean()
+            : [];
+        const tuitionStatusMap = new Map();
+        tuitions.forEach(t => {
+            if (t.tuitionCode) tuitionStatusMap.set(String(t.tuitionCode), t.status);
+        });
+
+        const data = records.map(r => ({
+            ...r,
+            tuitionStatus: r.tuitionCode ? (tuitionStatusMap.get(String(r.tuitionCode)) || '') : ''
+        }));
+
+        res.json({ data });
     } catch (err) {
         res.status(500).json({ message: err.message });
     }
