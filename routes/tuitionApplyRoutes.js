@@ -1164,14 +1164,30 @@ router.get('/byPremiumCode', async (req, res) => {
 
         const tuitionApplies = await TuitionApply.find(
             { premiumCode },
-            'premiumCode tuitionCode name phone status appliedAt commentForTeacher isAppApply isBanned isSpam isBest isExpress regTeacherStatus isCvSent'
+            'premiumCode tuitionCode name phone status appliedAt comment commentForTeacher agentComment isAppApply isBanned isSpam isBest isExpress regTeacherStatus isCvSent'
         ).sort({ appliedAt: -1 }).lean();
 
         if (tuitionApplies.length === 0) {
             return res.status(404).json({ message: 'No applications found for this premium code' });
         }
 
-        const data = await enrichAppliesWithDue(tuitionApplies);
+        const tuitionCodes = [...new Set(tuitionApplies.map(a => a.tuitionCode ? String(a.tuitionCode).trim() : '').filter(Boolean))];
+        const [enrichedData, tuitions] = await Promise.all([
+            enrichAppliesWithDue(tuitionApplies),
+            tuitionCodes.length > 0
+                ? Tuition.find({ tuitionCode: { $in: tuitionCodes } }).select('tuitionCode status').lean()
+                : Promise.resolve([])
+        ]);
+
+        const tuitionStatusMap = new Map();
+        tuitions.forEach(t => {
+            if (t.tuitionCode) tuitionStatusMap.set(String(t.tuitionCode).trim(), t.status || '');
+        });
+
+        const data = enrichedData.map(item => ({
+            ...item,
+            tuitionStatus: item.tuitionCode ? (tuitionStatusMap.get(String(item.tuitionCode).trim()) || '') : ''
+        }));
         res.json(data);
     } catch (err) {
         console.error('Error fetching tuition applies by premium code:', err);
