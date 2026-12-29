@@ -51,7 +51,7 @@ const attachTeacherStatusToPayments = async (payments) => {
 
     const [teachers, phoneDocs] = await Promise.all([
         codes.length > 0
-            ? RegTeacher.find({ premiumCode: { $in: codes } }).select('premiumCode status').lean()
+            ? RegTeacher.find({ premiumCode: { $in: codes } }).select('premiumCode status isInfoVerified').lean()
             : Promise.resolve([]),
         phoneQueries.length > 0
             ? Phone.find({ phone: { $in: phoneQueries } })
@@ -61,9 +61,12 @@ const attachTeacherStatusToPayments = async (payments) => {
     ]);
 
     const statusMap = new Map();
+    const infoVerifiedMap = new Map();
     teachers.forEach((t) => {
         if (t.premiumCode) {
-            statusMap.set(String(t.premiumCode).trim(), t.status || '');
+            const code = String(t.premiumCode).trim();
+            statusMap.set(code, t.status || '');
+            infoVerifiedMap.set(code, Boolean(t.isInfoVerified));
         }
     });
 
@@ -92,9 +95,11 @@ const attachTeacherStatusToPayments = async (payments) => {
                 break;
             }
         }
+        const code = String(p.premiumCode || '').trim();
         return {
             ...p,
-            teacherStatus: statusMap.get(String(p.premiumCode || '').trim()) || '',
+            teacherStatus: statusMap.get(code) || '',
+            teacherInfoVerified: infoVerifiedMap.has(code) ? infoVerifiedMap.get(code) : null,
             phoneFlags
         };
     });
