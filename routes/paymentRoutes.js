@@ -1240,7 +1240,6 @@ router.get('/date-details', authMiddleware, superadminOnly, async (req, res) => 
                 totalAmount: totalAmount
             });
         } else if (type === 'all') {
-            // Fetch Payments
             const payQuery = {
                 $or: [
                     { paymentReceivedDate: { $gte: startUTC, $lte: endUTC } },
@@ -1250,8 +1249,39 @@ router.get('/date-details', authMiddleware, superadminOnly, async (req, res) => 
                     { discountDate: { $gte: startUTC, $lte: endUTC } }
                 ]
             };
-            const payments = await Payment.find(payQuery).lean();
+            const refQuery = {
+                status: 'completed',
+                $or: [
+                    { returnDate: { $gte: startUTC, $lte: endUTC } },
+                    { requestedAt: { $gte: startUTC, $lte: endUTC }, returnDate: { $exists: false } }
+                ]
+            };
+            const expQuery = { date: { $gte: startUTC, $lte: endUTC } };
+            const premiumQuery = {
+                paymentDate: { $gte: startUTC, $lte: endUTC },
+                amount: { $exists: true, $nin: ['', null] }
+            };
+
+            const [payments, refunds, expenses, premiumTeachers] = await Promise.all([
+                Payment.find(payQuery)
+                    .select('tuitionCode tutorNumber paymentReceivedDate paymentReceivedDate2 paymentReceivedDate3 paymentReceivedDate4 paymentType paymentType2 paymentType3 paymentType4 receivedTk receivedTk2 receivedTk3 receivedTk4 discount discountDate')
+                    .lean(),
+                RefundPayment.find(refQuery)
+                    .select('tuitionCode returnRoute requestRoute amount returnDate requestedAt')
+                    .sort({ _id: -1 })
+                    .lean(),
+                Expense.find(expQuery)
+                    .select('category amount date')
+                    .sort({ _id: -1 })
+                    .lean(),
+                RegTeacher.find(premiumQuery)
+                    .select('name premiumCode amount paymentDate')
+                    .sort({ paymentDate: -1 })
+                    .lean()
+            ]);
+
             let extractedPayments = [];
+            let extractedDiscounts = [];
             payments.forEach(payment => {
                 const processPaymentSet = (pDate, pType, pTk) => {
                     if (pDate) {
@@ -1275,18 +1305,24 @@ router.get('/date-details', authMiddleware, superadminOnly, async (req, res) => 
                 processPaymentSet(payment.paymentReceivedDate2, payment.paymentType2, payment.receivedTk2);
                 processPaymentSet(payment.paymentReceivedDate3, payment.paymentType3, payment.receivedTk3);
                 processPaymentSet(payment.paymentReceivedDate4, payment.paymentType4, payment.receivedTk4);
+
+                const discountVal = parseFloat(payment.discount) || 0;
+                if (discountVal > 0 && payment.discountDate) {
+                    const discountDt = new Date(payment.discountDate);
+                    if (!isNaN(discountDt.getTime()) && discountDt >= startUTC && discountDt <= endUTC) {
+                        extractedDiscounts.push({
+                            _id: payment._id,
+                            tuitionCode: payment.tuitionCode,
+                            tutorNumber: payment.tutorNumber,
+                            amount: discountVal,
+                            timestamp: discountDt
+                        });
+                    }
+                }
             });
             extractedPayments.sort((a, b) => b.timestamp - a.timestamp);
+            extractedDiscounts.sort((a, b) => b.timestamp - a.timestamp);
 
-            // Fetch Refunds
-            const refQuery = {
-                status: 'completed',
-                $or: [
-                    { returnDate: { $gte: startUTC, $lte: endUTC } },
-                    { requestedAt: { $gte: startUTC, $lte: endUTC }, returnDate: { $exists: false } }
-                ]
-            };
-            const refunds = await RefundPayment.find(refQuery).sort({ _id: -1 }).lean();
             const formattedRefunds = refunds.map(r => ({
                 _id: r._id,
                 tuitionCode: r.tuitionCode,
@@ -1295,9 +1331,6 @@ router.get('/date-details', authMiddleware, superadminOnly, async (req, res) => 
                 timestamp: r.returnDate || r.requestedAt
             }));
 
-            // Fetch Expenses
-            const expQuery = { date: { $gte: startUTC, $lte: endUTC } };
-            const expenses = await Expense.find(expQuery).sort({ _id: -1 }).lean();
             const formattedExpenses = expenses.map(e => ({
                 _id: e._id,
                 tuitionCode: e.category,
@@ -1306,12 +1339,6 @@ router.get('/date-details', authMiddleware, superadminOnly, async (req, res) => 
                 timestamp: e.date
             }));
 
-            // Fetch Premium Teacher Fees for the date (ALL records for display, but only numeric for total)
-            const premiumQuery = {
-                paymentDate: { $gte: startUTC, $lte: endUTC },
-                amount: { $exists: true, $nin: ['', null] }
-            };
-            const premiumTeachers = await RegTeacher.find(premiumQuery).sort({ paymentDate: -1 }).lean();
             const formattedPremium = premiumTeachers.map(t => ({
                 _id: t._id,
                 name: t.name || '-',
@@ -1327,6 +1354,10 @@ router.get('/date-details', authMiddleware, superadminOnly, async (req, res) => 
                 payments: {
                     data: extractedPayments,
                     totalAmount: extractedPayments.reduce((sum, item) => sum + item.amount, 0)
+                },
+                discounts: {
+                    data: extractedDiscounts,
+                    totalAmount: extractedDiscounts.reduce((sum, item) => sum + item.amount, 0)
                 },
                 refunds: {
                     data: formattedRefunds,
