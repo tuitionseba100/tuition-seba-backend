@@ -164,14 +164,20 @@ router.get('/summary', authMiddleware, async (req, res) => {
     const normalizedBiodata = String(biodataStatus || '').trim().toLowerCase();
 
     try {
-        let records = await Lead.find(filter).lean();
+        const [rawRecords, regPhone10Set] = await Promise.all([
+            Lead.find(filter).lean(),
+            getRegTeacherPhone10Set()
+        ]);
+
+        let records = rawRecords.map((lead) => ({
+            ...lead,
+            isBiodataFilledUp: leadHasBiodata(lead, regPhone10Set)
+        }));
 
         if (normalizedBiodata === 'yes' || normalizedBiodata === 'no') {
-            const regPhone10Set = await getRegTeacherPhone10Set();
-            records = records.filter((lead) => {
-                const hasBio = leadHasBiodata(lead, regPhone10Set);
-                return normalizedBiodata === 'yes' ? hasBio : !hasBio;
-            });
+            records = records.filter((lead) =>
+                normalizedBiodata === 'yes' ? lead.isBiodataFilledUp : !lead.isBiodataFilledUp
+            );
         }
 
         const counts = {
@@ -180,7 +186,9 @@ router.get('/summary', authMiddleware, async (req, res) => {
             underReview: 0,
             confirmed: 0,
             cancel: 0,
-            suspended: 0
+            suspended: 0,
+            biodataYes: 0,
+            biodataNo: 0
         };
 
         records.forEach(lead => {
@@ -192,6 +200,9 @@ router.get('/summary', authMiddleware, async (req, res) => {
             else if (s === 'confirmed') counts.confirmed++;
             else if (s === 'cancel') counts.cancel++;
             else if (s === 'suspended') counts.suspended++;
+
+            if (lead.isBiodataFilledUp) counts.biodataYes++;
+            else counts.biodataNo++;
         });
 
         res.json({
