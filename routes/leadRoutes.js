@@ -137,7 +137,7 @@ router.get('/today-followups', authMiddleware, async (req, res) => {
 });
 
 
-router.get('/summary', authMiddleware, async (req, res) => {
+router.get('/exportData', authMiddleware, async (req, res) => {
     const {
         phone = '',
         name = '',
@@ -148,6 +148,161 @@ router.get('/summary', authMiddleware, async (req, res) => {
         employeeName = '',
         createdBy = '',
         tuitionCode = ''
+    } = req.query;
+
+    const filter = {};
+    if (phone) filter.phone = new RegExp(escapeRegex(phone), 'i');
+    if (name) filter.name = new RegExp(escapeRegex(name), 'i');
+    if (number) filter.number = new RegExp(escapeRegex(number), 'i');
+    if (employeeId) filter.employeeId = new RegExp(escapeRegex(employeeId), 'i');
+    if (employeeName) filter.employeeName = new RegExp(escapeRegex(employeeName), 'i');
+    if (createdBy) filter.createdBy = new RegExp(escapeRegex(createdBy), 'i');
+    if (status) filter.status = status;
+    if (tuitionCode) filter.tuitionCode = new RegExp(escapeRegex(tuitionCode), 'i');
+
+    const normalizedBiodata = String(biodataStatus || '').trim().toLowerCase();
+
+    const escapeCsvField = (val) => {
+        const str = val === null || val === undefined ? '' : String(val);
+        return `"${str.replace(/"/g, '""')}"`;
+    };
+
+    const formatBDDate = (d) => {
+        if (!d) return '';
+        const dt = new Date(d);
+        if (isNaN(dt.getTime())) return '';
+        return moment(dt).tz('Asia/Dhaka').format('DD MMM YYYY hh:mm A');
+    };
+
+    try {
+        const teachers = await RegTeacher.find({})
+            .select('phone alternativePhone whatsapp premiumCode')
+            .lean();
+        const phone10ToCode = new Map();
+        teachers.forEach((t) => {
+            const code = t.premiumCode || '';
+            [t.phone, t.alternativePhone, t.whatsapp].forEach((num) => {
+                extractLast10Set(num).forEach((k) => {
+                    if (!phone10ToCode.has(k)) phone10ToCode.set(k, code);
+                });
+            });
+        });
+
+        res.setHeader('Content-Type', 'text/csv; charset=utf-8');
+        res.setHeader('Content-Disposition', 'attachment; filename="lead_list.csv"');
+        res.write('\uFEFF'); // UTF-8 BOM for Excel
+
+        const headers = [
+            'Tuition Code',
+            'Phone',
+            'Biodata Filled up?',
+            'Teacher Code',
+            'Name',
+            'Created By',
+            'Updated By',
+            'Status',
+            'Note',
+            'Follow Up Date',
+            'Follow Up Comment',
+            'Created At',
+            'Updated At'
+        ];
+        res.write(headers.map(escapeCsvField).join(',') + '\n');
+
+        const cursor = Lead.find(filter).sort({ _id: 1 }).lean().cursor();
+        let clientAborted = false;
+        const onClose = () => {
+            clientAborted = true;
+            cursor.close().catch(() => {});
+        };
+        req.on('close', onClose);
+
+        try {
+            for await (const doc of cursor) {
+                if (clientAborted || res.writableEnded || res.destroyed) break;
+
+                let matchedCode = null;
+                let hasBio = false;
+                for (const k of extractLast10Set(doc.phone)) {
+                    if (phone10ToCode.has(k)) {
+                        hasBio = true;
+                        matchedCode = phone10ToCode.get(k);
+                        break;
+                    }
+                }
+                if (!hasBio) {
+                    for (const k of extractLast10Set(doc.number)) {
+                        if (phone10ToCode.has(k)) {
+                            hasBio = true;
+                            matchedCode = phone10ToCode.get(k);
+                            break;
+                        }
+                    }
+                }
+
+                if (normalizedBiodata === 'yes' && !hasBio) continue;
+                if (normalizedBiodata === 'no' && hasBio) continue;
+
+                const row = [
+                    doc.tuitionCode ?? '',
+                    doc.phone ?? '',
+                    hasBio ? 'Yes' : 'No',
+                    matchedCode || '',
+                    doc.name ?? '',
+                    doc.createdBy ?? '',
+                    doc.updatedBy ?? doc.createdBy ?? '',
+                    doc.status ?? '',
+                    doc.note ?? '',
+                    formatBDDate(doc.followUpDate),
+                    doc.followUpComment ?? '',
+                    formatBDDate(doc.createdAt),
+                    formatBDDate(doc.updatedAt)
+                ];
+                const ok = res.write(row.map(escapeCsvField).join(',') + '\n');
+                if (!ok && !clientAborted && !res.destroyed) {
+                    await new Promise((resolve) => {
+                        const done = () => {
+                            res.off('drain', done);
+                            res.off('close', done);
+                            res.off('error', done);
+                            resolve();
+                        };
+                        res.once('drain', done);
+                        res.once('close', done);
+                        res.once('error', done);
+                    });
+                }
+            }
+        } finally {
+            req.off('close', onClose);
+            await cursor.close().catch(() => {});
+        }
+
+        if (!res.writableEnded) {
+            res.end();
+        }
+    } catch (err) {
+        console.error('Lead export error:', err);
+        if (!res.headersSent) {
+            res.status(500).json({ message: err.message });
+        } else {
+            res.end();
+        }
+    }
+});
+
+router.get('/summary', authMiddleware, async (req, res) => {
+    const {
+        phone = '',
+        name = '',
+        number = '',
+        status = '',
+        biodataStatus = '',
+        employeeId = '',
+        employeeName = '',
+        createdBy = '',
+        tuitionCode = '',
+        includeData = ''
     } = req.query;
 
     const filter = {};
@@ -162,23 +317,18 @@ router.get('/summary', authMiddleware, async (req, res) => {
     if (tuitionCode) filter.tuitionCode = new RegExp(escapeRegex(tuitionCode), 'i');
 
     const normalizedBiodata = String(biodataStatus || '').trim().toLowerCase();
+    const shouldIncludeData = String(includeData || '').toLowerCase() === 'true';
 
     try {
+        const leadQuery = Lead.find(filter);
+        if (!shouldIncludeData) {
+            leadQuery.select('status phone number');
+        }
+
         const [rawRecords, regPhone10Set] = await Promise.all([
-            Lead.find(filter).lean(),
+            leadQuery.lean(),
             getRegTeacherPhone10Set()
         ]);
-
-        let records = rawRecords.map((lead) => ({
-            ...lead,
-            isBiodataFilledUp: leadHasBiodata(lead, regPhone10Set)
-        }));
-
-        if (normalizedBiodata === 'yes' || normalizedBiodata === 'no') {
-            records = records.filter((lead) =>
-                normalizedBiodata === 'yes' ? lead.isBiodataFilledUp : !lead.isBiodataFilledUp
-            );
-        }
 
         const counts = {
             pending: 0,
@@ -191,9 +341,16 @@ router.get('/summary', authMiddleware, async (req, res) => {
             biodataNo: 0
         };
 
-        records.forEach(lead => {
-            const s = lead.status?.toLowerCase();
+        const filteredRecords = shouldIncludeData ? [] : null;
+        let total = 0;
 
+        for (const lead of rawRecords) {
+            const hasBio = leadHasBiodata(lead, regPhone10Set);
+            if (normalizedBiodata === 'yes' && !hasBio) continue;
+            if (normalizedBiodata === 'no' && hasBio) continue;
+
+            total++;
+            const s = lead.status?.toLowerCase();
             if (s === 'pending') counts.pending++;
             else if (s === 'employee assigned') counts.employeeAssigned++;
             else if (s === 'under review') counts.underReview++;
@@ -201,14 +358,18 @@ router.get('/summary', authMiddleware, async (req, res) => {
             else if (s === 'cancel') counts.cancel++;
             else if (s === 'suspended') counts.suspended++;
 
-            if (lead.isBiodataFilledUp) counts.biodataYes++;
+            if (hasBio) counts.biodataYes++;
             else counts.biodataNo++;
-        });
+
+            if (shouldIncludeData) {
+                filteredRecords.push({ ...lead, isBiodataFilledUp: hasBio });
+            }
+        }
 
         res.json({
-            total: records.length,
+            total,
             ...counts,
-            data: records
+            ...(shouldIncludeData ? { data: filteredRecords } : {})
         });
 
     } catch (err) {
