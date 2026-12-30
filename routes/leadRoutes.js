@@ -5,75 +5,11 @@ const router = express.Router();
 const moment = require('moment-timezone');
 const { authMiddleware } = require('../middleware/auth');
 const { logActivity, getDifferences } = require('../utils/activityLogger');
-const { collectVariants, extractLast10Set, hasSubmittedBiodataForPhones, normalizeAndValidateLeadPhone } = require('../utils/leadSync');
+const { attachBiodataStatusToLeads, hasSubmittedBiodataForPhones, normalizeAndValidateLeadPhone } = require('../utils/leadSync');
 
 
 function escapeRegex(str) {
     return str.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
-}
-
-async function attachBiodataStatusToLeads(leads) {
-    if (!Array.isArray(leads) || leads.length === 0) return leads;
-
-    const phoneList = [];
-    leads.forEach((lead) => {
-        if (lead.phone) phoneList.push(lead.phone);
-        if (lead.number) phoneList.push(lead.number);
-    });
-
-    const variants = collectVariants(phoneList);
-    if (variants.length === 0) {
-        return leads.map((lead) => ({ ...lead, isBiodataFilledUp: false }));
-    }
-
-    const matchedTeachers = await RegTeacher.find({
-        $or: [
-            { phone: { $in: variants } },
-            { alternativePhone: { $in: variants } },
-            { whatsapp: { $in: variants } }
-        ]
-    })
-        .select('phone alternativePhone whatsapp premiumCode status')
-        .lean();
-
-    const phone10ToTeacher = new Map();
-    matchedTeachers.forEach((teacher) => {
-        const info = {
-            premiumCode: teacher.premiumCode || '',
-            status: teacher.status || ''
-        };
-        [teacher.phone, teacher.alternativePhone, teacher.whatsapp].forEach((num) => {
-            extractLast10Set(num).forEach((k) => {
-                if (!phone10ToTeacher.has(k)) {
-                    phone10ToTeacher.set(k, info);
-                }
-            });
-        });
-    });
-
-    return leads.map((lead) => {
-        let matched = null;
-        for (const k of extractLast10Set(lead.phone)) {
-            if (phone10ToTeacher.has(k)) {
-                matched = phone10ToTeacher.get(k);
-                break;
-            }
-        }
-        if (!matched) {
-            for (const k of extractLast10Set(lead.number)) {
-                if (phone10ToTeacher.has(k)) {
-                    matched = phone10ToTeacher.get(k);
-                    break;
-                }
-            }
-        }
-        return {
-            ...lead,
-            isBiodataFilledUp: Boolean(matched),
-            matchedTeacherCode: matched?.premiumCode || '',
-            matchedTeacherStatus: matched?.status || ''
-        };
-    });
 }
 
 router.get('/getTableData', authMiddleware, async (req, res) => {
@@ -133,7 +69,7 @@ router.get('/today-followups', authMiddleware, async (req, res) => {
 
         const leads = await Lead.find({
             followUpDate: { $gte: new Date('2025-01-01T00:00:00.000Z'), $lte: endBD },
-            status: { $not: /^(confirmed|cancel|cancelled|canceled|suspended)$/i }
+            status: { $not: /^confirmed$/i }
         })
             .sort({ followUpDate: 1 })
             .limit(500)
@@ -214,14 +150,11 @@ router.post('/add', authMiddleware, async (req, res) => {
         }
 
         const requestedStatus = String(req.body.status || 'pending').trim();
-        const isTerminalExcluded = /^(cancel|cancelled|canceled|suspended)$/i.test(requestedStatus);
         let hasBiodata = false;
-        if (!isTerminalExcluded) {
-            try {
-                hasBiodata = await hasSubmittedBiodataForPhones([phoneCheck.phone, req.body.number]);
-            } catch (syncErr) {
-                console.error('Lead biodata check error (add):', syncErr);
-            }
+        try {
+            hasBiodata = await hasSubmittedBiodataForPhones([phoneCheck.phone, req.body.number]);
+        } catch (syncErr) {
+            console.error('Lead biodata check error (add):', syncErr);
         }
 
         const finalStatus = hasBiodata ? 'confirmed' : (requestedStatus || 'pending');
@@ -267,10 +200,9 @@ router.put('/edit/:id', authMiddleware, async (req, res) => {
             updateData.phone = phoneCheck.phone;
         }
         const nextStatus = String(req.body.status ?? oldLead.status ?? 'pending').trim();
-        const isTerminalExcluded = /^(cancel|cancelled|canceled|suspended)$/i.test(nextStatus);
         let autoConfirmedFromBiodata = false;
 
-        if (!isTerminalExcluded && (req.body.phone !== undefined || req.body.number !== undefined)) {
+        if (req.body.phone !== undefined || req.body.number !== undefined) {
             try {
                 const effectivePhone = req.body.phone !== undefined ? req.body.phone : oldLead.phone;
                 const effectiveNumber = req.body.number !== undefined ? req.body.number : oldLead.number;

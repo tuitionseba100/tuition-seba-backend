@@ -63,7 +63,7 @@ async function hasSubmittedBiodataForPhones(phones) {
 }
 
 /**
- * Updates matching non-confirmed/non-cancelled/non-suspended Leads to 'confirmed'.
+ * Updates matching non-confirmed Leads to 'confirmed' (only 'confirmed' is excluded).
  */
 async function syncLeadsToConfirmedForPhones(phones) {
     const variants = collectVariants(phones);
@@ -75,10 +75,78 @@ async function syncLeadsToConfirmedForPhones(phones) {
                 { phone: { $in: variants } },
                 { number: { $in: variants } }
             ],
-            status: { $not: /^(confirmed|cancel|cancelled|canceled|suspended)$/i }
+            status: { $not: /^confirmed$/i }
         },
         { $set: { status: 'confirmed' } }
     );
+}
+
+/**
+ * Attaches isBiodataFilledUp, matchedTeacherCode, and matchedTeacherStatus to a list of leads
+ * using a single batched RegTeacher query.
+ */
+async function attachBiodataStatusToLeads(leads) {
+    if (!Array.isArray(leads) || leads.length === 0) return leads;
+
+    const phoneList = [];
+    leads.forEach((lead) => {
+        if (lead.phone) phoneList.push(lead.phone);
+        if (lead.number) phoneList.push(lead.number);
+    });
+
+    const variants = collectVariants(phoneList);
+    if (variants.length === 0) {
+        return leads.map((lead) => ({ ...lead, isBiodataFilledUp: false }));
+    }
+
+    const matchedTeachers = await RegTeacher.find({
+        $or: [
+            { phone: { $in: variants } },
+            { alternativePhone: { $in: variants } },
+            { whatsapp: { $in: variants } }
+        ]
+    })
+        .select('phone alternativePhone whatsapp premiumCode status')
+        .lean();
+
+    const phone10ToTeacher = new Map();
+    matchedTeachers.forEach((teacher) => {
+        const info = {
+            premiumCode: teacher.premiumCode || '',
+            status: teacher.status || ''
+        };
+        [teacher.phone, teacher.alternativePhone, teacher.whatsapp].forEach((num) => {
+            extractLast10Set(num).forEach((k) => {
+                if (!phone10ToTeacher.has(k)) {
+                    phone10ToTeacher.set(k, info);
+                }
+            });
+        });
+    });
+
+    return leads.map((lead) => {
+        let matched = null;
+        for (const k of extractLast10Set(lead.phone)) {
+            if (phone10ToTeacher.has(k)) {
+                matched = phone10ToTeacher.get(k);
+                break;
+            }
+        }
+        if (!matched) {
+            for (const k of extractLast10Set(lead.number)) {
+                if (phone10ToTeacher.has(k)) {
+                    matched = phone10ToTeacher.get(k);
+                    break;
+                }
+            }
+        }
+        return {
+            ...lead,
+            isBiodataFilledUp: Boolean(matched),
+            matchedTeacherCode: matched?.premiumCode || '',
+            matchedTeacherStatus: matched?.status || ''
+        };
+    });
 }
 
 function normalizeAndValidateLeadPhone(raw) {
@@ -111,5 +179,6 @@ module.exports = {
     collectVariants,
     hasSubmittedBiodataForPhones,
     syncLeadsToConfirmedForPhones,
+    attachBiodataStatusToLeads,
     normalizeAndValidateLeadPhone
 };

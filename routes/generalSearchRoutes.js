@@ -14,6 +14,7 @@ const BkashTransaction = require('../models/BkashTransaction');
 const ServiceCharge = require('../models/ServiceCharge');
 const ComplaintSuggestion = require('../models/ComplaintSuggestion');
 const { authMiddleware } = require('../middleware/auth');
+const { attachBiodataStatusToLeads } = require('../utils/leadSync');
 
 // Protect all general search endpoints — staff/admin only
 router.use(authMiddleware);
@@ -178,9 +179,11 @@ router.get('/phone/:phoneNumber', async (req, res) => {
                 .lean() : Promise.resolve([])
         ]);
 
+        const enrichedLeads = await attachBiodataStatusToLeads(leads);
+
         res.json({
             guardianApplies,
-            leads,
+            leads: enrichedLeads,
             phones,
             teachers,
             tuitions,
@@ -276,6 +279,8 @@ router.get('/tuition/:tuitionCode', async (req, res) => {
                 .lean() : Promise.resolve([])
         ]);
 
+        const enrichedLeads = await attachBiodataStatusToLeads(leads);
+
         res.json({
             tuitionApplies,
             tuitions,
@@ -283,7 +288,7 @@ router.get('/tuition/:tuitionCode', async (req, res) => {
             taskDatas,
             refunds,
             payments,
-            leads,
+            leads: enrichedLeads,
             bkashTransactions,
             serviceCharges
         });
