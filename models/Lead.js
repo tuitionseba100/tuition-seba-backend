@@ -17,5 +17,8 @@ const leadSchema = new mongoose.Schema({
     timestamps: true
 });
 
+leadSchema.index({ phone: 1 });
+leadSchema.index({ number: 1 });
+
 const Lead = mongoose.model('Lead', leadSchema);
 module.exports = Lead;

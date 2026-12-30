@@ -71,6 +71,9 @@ const teacherSchema = new mongoose.Schema({
 });
 
 // Indexes for fast verification (combines phone fields & premiumCode)
+teacherSchema.index({ phone: 1 });
+teacherSchema.index({ alternativePhone: 1 });
+teacherSchema.index({ whatsapp: 1 });
 
 // Pre-save hook: If division is provided save division, if not provided save city as division
 teacherSchema.pre('save', function (next) {

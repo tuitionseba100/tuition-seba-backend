@@ -10,6 +10,7 @@ const { deleteFromR2 } = require('../utils/r2Storage');
 const rateLimit = require('express-rate-limit');
 const { authMiddleware } = require('../middleware/auth');
 const { generateChatToken } = require('../utils/chatToken');
+const { syncLeadsToConfirmedForPhones } = require('../utils/leadSync');
 
 // Protects against brute-force enumeration of premiumCode + phone combos.
 const checkApplyLimiter = rateLimit({
@@ -531,6 +532,9 @@ router.post('/add', async (req, res) => {
         });
 
         await newTeacher.save();
+        syncLeadsToConfirmedForPhones([newTeacher.phone, newTeacher.alternativePhone, newTeacher.whatsapp]).catch((syncErr) => {
+            console.error('Lead auto-confirm sync error (RegTeacher add):', syncErr);
+        });
         const adminActor =
             req.headers['x-user-name'] ||
             req.user?.username ||
@@ -619,6 +623,12 @@ router.put('/edit/:id', authMiddleware, async (req, res) => {
             req.body,
             { new: true }
         );
+
+        if (updatedTeacher && (req.body.phone !== undefined || req.body.alternativePhone !== undefined || req.body.whatsapp !== undefined)) {
+            syncLeadsToConfirmedForPhones([updatedTeacher.phone, updatedTeacher.alternativePhone, updatedTeacher.whatsapp]).catch((syncErr) => {
+                console.error('Lead auto-confirm sync error (RegTeacher edit):', syncErr);
+            });
+        }
 
         if (updatedTeacher && req.body.status && oldTeacher.status !== req.body.status) {
             await logStatusChange(req, 'RegTeacher', updatedTeacher._id, oldTeacher.status, req.body.status, updatedTeacher.premiumCode || null);
