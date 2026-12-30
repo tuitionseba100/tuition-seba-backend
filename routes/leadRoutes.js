@@ -317,17 +317,29 @@ router.get('/summary', authMiddleware, async (req, res) => {
     if (tuitionCode) filter.tuitionCode = new RegExp(escapeRegex(tuitionCode), 'i');
 
     const normalizedBiodata = String(biodataStatus || '').trim().toLowerCase();
-    const shouldIncludeData = String(includeData || '').toLowerCase() === 'true';
+    if (normalizedBiodata === 'yes') {
+        filter.$and = [
+            ...(filter.status ? [{ status: filter.status }] : []),
+            { status: /^confirmed$/i }
+        ];
+        delete filter.status;
+    } else if (normalizedBiodata === 'no') {
+        filter.$and = [
+            ...(filter.status ? [{ status: filter.status }] : []),
+            { status: { $not: /^confirmed$/i } }
+        ];
+        delete filter.status;
+    }
 
     try {
-        const leadQuery = Lead.find(filter);
-        if (!shouldIncludeData) {
-            leadQuery.select('status phone number');
-        }
-
-        const [rawRecords, regPhone10Set] = await Promise.all([
-            leadQuery.lean(),
-            getRegTeacherPhone10Set()
+        const grouped = await Lead.aggregate([
+            { $match: filter },
+            {
+                $group: {
+                    _id: { $toLower: { $ifNull: ['$status', ''] } },
+                    count: { $sum: 1 }
+                }
+            }
         ]);
 
         const counts = {
@@ -341,35 +353,26 @@ router.get('/summary', authMiddleware, async (req, res) => {
             biodataNo: 0
         };
 
-        const filteredRecords = shouldIncludeData ? [] : null;
         let total = 0;
+        for (const row of grouped) {
+            const s = row._id;
+            const c = row.count || 0;
+            total += c;
 
-        for (const lead of rawRecords) {
-            const hasBio = leadHasBiodata(lead, regPhone10Set);
-            if (normalizedBiodata === 'yes' && !hasBio) continue;
-            if (normalizedBiodata === 'no' && hasBio) continue;
-
-            total++;
-            const s = lead.status?.toLowerCase();
-            if (s === 'pending') counts.pending++;
-            else if (s === 'employee assigned') counts.employeeAssigned++;
-            else if (s === 'under review') counts.underReview++;
-            else if (s === 'confirmed') counts.confirmed++;
-            else if (s === 'cancel') counts.cancel++;
-            else if (s === 'suspended') counts.suspended++;
-
-            if (hasBio) counts.biodataYes++;
-            else counts.biodataNo++;
-
-            if (shouldIncludeData) {
-                filteredRecords.push({ ...lead, isBiodataFilledUp: hasBio });
-            }
+            if (s === 'pending') counts.pending += c;
+            else if (s === 'employee assigned') counts.employeeAssigned += c;
+            else if (s === 'under review') counts.underReview += c;
+            else if (s === 'confirmed') counts.confirmed += c;
+            else if (s === 'cancel') counts.cancel += c;
+            else if (s === 'suspended') counts.suspended += c;
         }
+
+        counts.biodataYes = counts.confirmed;
+        counts.biodataNo = Math.max(0, total - counts.confirmed);
 
         res.json({
             total,
-            ...counts,
-            ...(shouldIncludeData ? { data: filteredRecords } : {})
+            ...counts
         });
 
     } catch (err) {
