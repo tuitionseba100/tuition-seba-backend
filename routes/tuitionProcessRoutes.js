@@ -52,7 +52,7 @@ router.get('/:tuitionId', authMiddleware, async (req, res) => {
 
         // Fetch related data in parallel
         const [applicants, statusHistory, payment] = await Promise.all([
-            TuitionApply.find({ tuitionCode }).sort({ createdAt: -1 }).lean(),
+            TuitionApply.find({ tuitionCode }).sort({ appliedAt: -1, createdAt: -1 }).lean(),
             StatusHistory.find({ 
                 $or: [
                     { resourceId: tuitionId.toString() },
@@ -142,15 +142,18 @@ router.get('/:tuitionId', authMiddleware, async (req, res) => {
                 phone: a.phone,
                 premiumCode: a.premiumCode,
                 status: a.status,
-                createdAt: a.createdAt
+                comment: a.comment || a.commentForTeacher || null,
+                createdAt: a.appliedAt || a.createdAt
             })),
             history: statusHistory,
             paymentInfo: payment ? {
                 paymentStatus: payment.paymentStatus,
                 totalPaymentTk: payment.totalPaymentTk,
                 receivedTk: payment.receivedTk,
+                totalReceivedTk: payment.totalReceivedTk,
                 duePayment: payment.duePayment,
-                paymentReceivedDate: payment.paymentReceivedDate
+                paymentReceivedDate: payment.paymentReceivedDate,
+                note: payment.comment || payment.installmentComment || ''
             } : null,
             computedSummary: {
                 flowBranch,
@@ -169,7 +172,10 @@ router.get('/:tuitionId', authMiddleware, async (req, res) => {
                 isBackAvailable: backAvailableEvents.length > 0,
                 isConfirmed: tuition.status?.toLowerCase() === 'confirm' || confirmEvents.length > 0,
                 isRequestForPayment: tuition.status?.toLowerCase() === 'request for payment' || requestPaymentEvents.length > 0,
-                isPaymentCompleted: (payment && (payment.paymentStatus?.toLowerCase() === 'paid' || (Number(payment.receivedTk || 0) >= Number(payment.totalPaymentTk || 0) && Number(payment.totalPaymentTk || 0) > 0))) || tuition.status?.toLowerCase() === 'payment completed' || tuition.status?.toLowerCase() === 'payment complete',
+                isPaymentCompleted: (payment && (
+                    ['paid', 'fully paid'].includes(String(payment.paymentStatus || '').trim().toLowerCase()) ||
+                    (Number(payment.totalReceivedTk ?? payment.receivedTk ?? 0) >= Number(payment.totalPaymentTk || 0) && Number(payment.totalPaymentTk || 0) > 0)
+                )) || tuition.status?.toLowerCase() === 'payment completed' || tuition.status?.toLowerCase() === 'payment complete',
                 isCancelled: tuition.status?.toLowerCase() === 'cancel',
                 lastAction
             }
