@@ -172,6 +172,39 @@ function normalizeAndValidateLeadPhone(raw) {
     return { valid: true, phone: parts.join('/') };
 }
 
+async function findDuplicateLeadForPhones(phones, excludeId = null) {
+    const variants = collectVariants(phones);
+    if (variants.length === 0) return null;
+
+    const baseExclude = excludeId ? { _id: { $ne: excludeId } } : {};
+    const exactMatch = await Lead.findOne({
+        ...baseExclude,
+        $or: [
+            { phone: { $in: variants } },
+            { number: { $in: variants } }
+        ]
+    })
+        .select('phone status createdBy')
+        .lean();
+
+    if (exactMatch) return exactMatch;
+
+    const last10List = [...new Set((phones || []).flatMap((p) => [...extractLast10Set(p)]))];
+    if (last10List.length === 0) return null;
+
+    const boundaryOr = last10List.flatMap((k) => {
+        const re = new RegExp(`(^|[/,;\\s])(?:\\+?88)?0?${k}([/,;\\s]|$)`);
+        return [{ phone: re }, { number: re }];
+    });
+
+    return Lead.findOne({
+        ...baseExclude,
+        $or: boundaryOr
+    })
+        .select('phone status createdBy')
+        .lean();
+}
+
 module.exports = {
     toLast10Digits,
     extractLast10Set,
@@ -180,5 +213,6 @@ module.exports = {
     hasSubmittedBiodataForPhones,
     syncLeadsToConfirmedForPhones,
     attachBiodataStatusToLeads,
-    normalizeAndValidateLeadPhone
+    normalizeAndValidateLeadPhone,
+    findDuplicateLeadForPhones
 };

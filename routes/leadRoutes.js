@@ -5,11 +5,32 @@ const router = express.Router();
 const moment = require('moment-timezone');
 const { authMiddleware } = require('../middleware/auth');
 const { logActivity, getDifferences } = require('../utils/activityLogger');
-const { attachBiodataStatusToLeads, hasSubmittedBiodataForPhones, normalizeAndValidateLeadPhone } = require('../utils/leadSync');
+const { attachBiodataStatusToLeads, collectVariants, extractLast10Set, findDuplicateLeadForPhones, hasSubmittedBiodataForPhones, normalizeAndValidateLeadPhone } = require('../utils/leadSync');
 
 
 function escapeRegex(str) {
     return str.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+}
+
+async function getRegTeacherPhone10Set() {
+    const teachers = await RegTeacher.find({}).select('phone alternativePhone whatsapp').lean();
+    const regPhone10Set = new Set();
+    teachers.forEach((t) => {
+        [t.phone, t.alternativePhone, t.whatsapp].forEach((num) => {
+            extractLast10Set(num).forEach((k) => regPhone10Set.add(k));
+        });
+    });
+    return regPhone10Set;
+}
+
+function leadHasBiodata(lead, regPhone10Set) {
+    for (const k of extractLast10Set(lead.phone)) {
+        if (regPhone10Set.has(k)) return true;
+    }
+    for (const k of extractLast10Set(lead.number)) {
+        if (regPhone10Set.has(k)) return true;
+    }
+    return false;
 }
 
 router.get('/getTableData', authMiddleware, async (req, res) => {
@@ -21,6 +42,7 @@ router.get('/getTableData', authMiddleware, async (req, res) => {
         name = '',
         number = '',
         status = '',
+        biodataStatus = '',
         employeeId = '',
         employeeName = '',
         createdBy = '',
@@ -38,7 +60,37 @@ router.get('/getTableData', authMiddleware, async (req, res) => {
     if (status) filter.status = status;
     if (tuitionCode) filter.tuitionCode = new RegExp(escapeRegex(tuitionCode), 'i');
 
+    const normalizedBiodata = String(biodataStatus || '').trim().toLowerCase();
+
     try {
+        if (normalizedBiodata === 'yes' || normalizedBiodata === 'no') {
+            const [regPhone10Set, candidateLeads] = await Promise.all([
+                getRegTeacherPhone10Set(),
+                Lead.find(filter).select('_id phone number').sort({ _id: -1 }).lean()
+            ]);
+
+            const matchedIds = candidateLeads
+                .filter((lead) => {
+                    const hasBio = leadHasBiodata(lead, regPhone10Set);
+                    return normalizedBiodata === 'yes' ? hasBio : !hasBio;
+                })
+                .map((lead) => lead._id);
+
+            const total = matchedIds.length;
+            const pageIds = matchedIds.slice((page - 1) * limit, page * limit);
+            const leads = pageIds.length > 0
+                ? await Lead.find({ _id: { $in: pageIds } }).sort({ _id: -1 }).lean()
+                : [];
+            const enrichedLeads = await attachBiodataStatusToLeads(leads);
+
+            return res.json({
+                data: enrichedLeads,
+                currentPage: page,
+                totalPages: Math.max(1, Math.ceil(total / limit)),
+                totalRecords: total
+            });
+        }
+
         const [total, leads] = await Promise.all([
             Lead.countDocuments(filter),
             Lead.find(filter)
@@ -91,6 +143,7 @@ router.get('/summary', authMiddleware, async (req, res) => {
         name = '',
         number = '',
         status = '',
+        biodataStatus = '',
         employeeId = '',
         employeeName = '',
         createdBy = '',
@@ -108,8 +161,18 @@ router.get('/summary', authMiddleware, async (req, res) => {
     if (status) filter.status = status;
     if (tuitionCode) filter.tuitionCode = new RegExp(escapeRegex(tuitionCode), 'i');
 
+    const normalizedBiodata = String(biodataStatus || '').trim().toLowerCase();
+
     try {
-        const records = await Lead.find(filter).lean();
+        let records = await Lead.find(filter).lean();
+
+        if (normalizedBiodata === 'yes' || normalizedBiodata === 'no') {
+            const regPhone10Set = await getRegTeacherPhone10Set();
+            records = records.filter((lead) => {
+                const hasBio = leadHasBiodata(lead, regPhone10Set);
+                return normalizedBiodata === 'yes' ? hasBio : !hasBio;
+            });
+        }
 
         const counts = {
             pending: 0,
@@ -147,6 +210,14 @@ router.post('/add', authMiddleware, async (req, res) => {
         const phoneCheck = normalizeAndValidateLeadPhone(req.body.phone);
         if (!phoneCheck.valid) {
             return res.status(400).json({ message: phoneCheck.message });
+        }
+
+        const existingLead = await findDuplicateLeadForPhones([phoneCheck.phone, req.body.number]);
+        if (existingLead) {
+            return res.status(409).json({
+                message: `Lead already exists for this phone! Status: ${existingLead.status || 'pending'} | Created by: ${existingLead.createdBy || 'Unknown'}`,
+                existingLead
+            });
         }
 
         const requestedStatus = String(req.body.status || 'pending').trim();
@@ -198,6 +269,14 @@ router.put('/edit/:id', authMiddleware, async (req, res) => {
                 return res.status(400).json({ message: phoneCheck.message });
             }
             updateData.phone = phoneCheck.phone;
+
+            const duplicateLead = await findDuplicateLeadForPhones([phoneCheck.phone, req.body.number], req.params.id);
+            if (duplicateLead) {
+                return res.status(409).json({
+                    message: `Lead already exists for this phone! Status: ${duplicateLead.status || 'pending'} | Created by: ${duplicateLead.createdBy || 'Unknown'}`,
+                    existingLead: duplicateLead
+                });
+            }
         }
         const nextStatus = String(req.body.status ?? oldLead.status ?? 'pending').trim();
         let autoConfirmedFromBiodata = false;
