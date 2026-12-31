@@ -59,7 +59,7 @@ const availableCache = {
     }
 };
 
-const { mergeClassWithClassType } = require('../utils/classFilterUtils');
+const { CLASS_FILTER_OPTIONS, mergeClassWithClassType } = require('../utils/classFilterUtils');
 
 const EXCLUDE_AVAILABLE_FIELDS = '-status -guardianNumber -tutorNumber -createdBy -updatedBy -lastAvailableCheck -lastUpdate -lastUpdateComment -nextUpdateDate -nextUpdateComment -comment1 -comment2 -isPaymentCreated -updatedAt -agentComment -tuitionCancelReason -guardianBehavior -confirmationFollowUps -assignedTo -previousAssignedTo -note -isSpamGuardian -isBestGuardian -taskAssignedTo -isGuardianSmsSent -isGuardianNoResponseSmsSent -guardian_source_medium -cancellationReason -subStatus -statusChangedAt -isReviewDone -isProposal -isUrgent -tuitionType -isSoftDelete -isPublish -__v';
 
@@ -345,7 +345,22 @@ function escapeRegex(str) {
     return str.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
 }
 
-function buildClassFilterCondition(classCategory) {
+function buildGenderFilterCondition(gender) {
+    if (!gender || gender === 'All') return null;
+    const g = String(gender).trim().toLowerCase();
+    if (g === 'male') {
+        return { wantedTeacher: /^(?:male|male\s*\/\s*female|female\s*\/\s*male)/i };
+    }
+    if (g === 'female') {
+        return { wantedTeacher: /^(?:female|male\s*\/\s*female|female\s*\/\s*male)/i };
+    }
+    if (g === 'male/female') {
+        return { wantedTeacher: /^(?:male\s*\/\s*female|female\s*\/\s*male)/i };
+    }
+    return null;
+}
+
+function buildLegacyClassFilterCondition(classCategory) {
     if (!classCategory || classCategory === 'All') return null;
     switch (classCategory) {
         case 'play_kg':
@@ -371,18 +386,37 @@ function buildClassFilterCondition(classCategory) {
             return {
                 class: { $exists: true, $ne: '' },
                 $nor: [
-                    buildClassFilterCondition('play_kg'),
-                    buildClassFilterCondition('1_5'),
-                    buildClassFilterCondition('6_8'),
-                    buildClassFilterCondition('9_10_ssc'),
-                    buildClassFilterCondition('inter_hsc'),
-                    buildClassFilterCondition('o_a_level'),
-                    buildClassFilterCondition('admission_higher')
+                    buildLegacyClassFilterCondition('play_kg'),
+                    buildLegacyClassFilterCondition('1_5'),
+                    buildLegacyClassFilterCondition('6_8'),
+                    buildLegacyClassFilterCondition('9_10_ssc'),
+                    buildLegacyClassFilterCondition('inter_hsc'),
+                    buildLegacyClassFilterCondition('o_a_level'),
+                    buildLegacyClassFilterCondition('admission_higher')
                 ]
             };
         default:
             return null;
     }
+}
+
+function buildClassFilterCondition(classCategory) {
+    if (!classCategory || classCategory === 'All') return null;
+    const opt = CLASS_FILTER_OPTIONS.find((o) => o.value === classCategory);
+    const legacyCond = buildLegacyClassFilterCondition(classCategory);
+    if (!opt) return legacyCond;
+    if (!legacyCond) return { classType: opt.label };
+    return {
+        $or: [
+            { classType: opt.label },
+            {
+                $and: [
+                    { $or: [{ classType: { $exists: false } }, { classType: { $size: 0 } }] },
+                    legacyCond
+                ]
+            }
+        ]
+    };
 }
 
 router.get('/getTableData', authMiddleware, async (req, res) => {
@@ -411,7 +445,8 @@ router.get('/getTableData', authMiddleware, async (req, res) => {
         needsUpdateToday,
         pendingPaymentCreation,
         guardianFollowUpToday,
-        classCategory
+        classCategory,
+        wantedTeacherGender
     } = req.query;
 
     const filter = { isSoftDelete: false };
@@ -511,6 +546,11 @@ router.get('/getTableData', authMiddleware, async (req, res) => {
     const classCond = buildClassFilterCondition(classCategory);
     if (classCond) {
         andConditions.push(classCond);
+    }
+
+    const genderCond = buildGenderFilterCondition(wantedTeacherGender);
+    if (genderCond) {
+        andConditions.push(genderCond);
     }
 
     if (andConditions.length > 0) {
@@ -907,7 +947,8 @@ router.get('/summary', authMiddleware, async (req, res) => {
         needsUpdateToday,
         pendingPaymentCreation,
         guardianFollowUpToday,
-        classCategory
+        classCategory,
+        wantedTeacherGender
     } = req.query;
 
     const filter = { isSoftDelete: { $ne: true } };
@@ -1007,6 +1048,11 @@ router.get('/summary', authMiddleware, async (req, res) => {
     const classCond = buildClassFilterCondition(classCategory);
     if (classCond) {
         andConditions.push(classCond);
+    }
+
+    const genderCond = buildGenderFilterCondition(wantedTeacherGender);
+    if (genderCond) {
+        andConditions.push(genderCond);
     }
 
     if (andConditions.length > 0) {

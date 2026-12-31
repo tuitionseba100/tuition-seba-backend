@@ -764,7 +764,7 @@ router.post('/check-apply-possible', checkApplyLimiter, async (req, res) => {
             return res.status(404).json({ message: "এই প্রিমিয়াম কোড পাওয়া যায়নি। অনুগ্রহ করে সঠিক প্রিমিয়াম কোড প্রদান করুন।" });
         }
 
-        if (teacher.status === 'suspended') {
+        if (req.body.forApply && teacher.status === 'suspended') {
             return res.status(403).json({ message: "Please contact to office" });
         }
 

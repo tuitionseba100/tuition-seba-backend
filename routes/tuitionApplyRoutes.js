@@ -878,6 +878,9 @@ router.post('/add', async (req, res) => {
         }
 
         const finalRegTeacherStatus = regTeacherStatus || (regTeacherDoc ? regTeacherDoc.status : '');
+        if (String(finalRegTeacherStatus || '').trim().toLowerCase() === 'suspended') {
+            return res.status(403).json({ message: 'Please contact to office' });
+        }
 
         let finalFollowUpDate = followUpDate || null;
         let finalFollowUpComment = followUpComment || '';
@@ -1032,6 +1035,9 @@ router.post('/add-web', applyLimiter, async (req, res) => {
         }
 
         const finalRegTeacherStatus = regTeacherStatus || (regTeacherDoc ? regTeacherDoc.status : '');
+        if (String(finalRegTeacherStatus || '').trim().toLowerCase() === 'suspended') {
+            return res.status(403).json({ message: 'Please contact to office' });
+        }
 
         const newApply = new TuitionApply({
             premiumCode,
