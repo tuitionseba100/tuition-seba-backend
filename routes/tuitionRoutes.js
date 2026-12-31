@@ -297,7 +297,7 @@ router.get('/post-data', authMiddleware, async (req, res) => {
                 .lean();
         }
 
-        res.json(tuitions);
+        res.json(tuitions.map(mergeWantedTeacherWithRequirement));
     } catch (err) {
         res.status(500).json({ message: err.message });
     }
