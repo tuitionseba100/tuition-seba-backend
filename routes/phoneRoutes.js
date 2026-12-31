@@ -101,6 +101,10 @@ router.post('/add', async (req, res) => {
     const { phone, note, isActive, isBest, isSpam, isExpress, isBestGuardian, isBanned, createdBy, lastFollowUpDate, lastFollowUpComment, nextFollowUpDate, nextFollowUpComment } = req.body;
 
     try {
+        if (!nextFollowUpDate || isNaN(new Date(nextFollowUpDate).getTime())) {
+            return res.status(400).json({ message: 'Next Follow Up Date is required.' });
+        }
+
         let normalizedPhone = phone;
         if (phone) {
             // Validation: Only digits and / are allowed

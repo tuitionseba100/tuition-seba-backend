@@ -5,6 +5,7 @@ const tuitionSchema = new mongoose.Schema({
     isPublish: { type: Boolean, default: true },
     isProposal: { type: Boolean, default: false },
     wantedTeacher: String,
+    requirement: { type: String, default: '' },
     student: String,
     institute: String,
     class: String,

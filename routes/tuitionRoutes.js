@@ -61,6 +61,16 @@ const availableCache = {
 
 const EXCLUDE_AVAILABLE_FIELDS = '-status -guardianNumber -tutorNumber -createdBy -updatedBy -lastAvailableCheck -lastUpdate -lastUpdateComment -nextUpdateDate -nextUpdateComment -comment1 -comment2 -isPaymentCreated -updatedAt -agentComment -tuitionCancelReason -guardianBehavior -confirmationFollowUps -assignedTo -previousAssignedTo -note -isSpamGuardian -isBestGuardian -taskAssignedTo -isGuardianSmsSent -isGuardianNoResponseSmsSent -guardian_source_medium -cancellationReason -subStatus -statusChangedAt -isReviewDone -isProposal -isUrgent -tuitionType -isSoftDelete -isPublish -__v';
 
+const mergeWantedTeacherWithRequirement = (doc) => {
+    if (!doc) return doc;
+    const wt = (doc.wantedTeacher || '').trim();
+    const reqText = (doc.requirement || '').trim();
+    if (!reqText) return doc;
+    const formattedReq = reqText.startsWith('(') && reqText.endsWith(')') ? reqText : `(${reqText})`;
+    const mergedWantedTeacher = wt ? `${wt} ${formattedReq}` : reqText;
+    return { ...doc, wantedTeacher: mergedWantedTeacher };
+};
+
 //available tuition
 router.get('/available', async (req, res) => {
     try {
@@ -75,7 +85,7 @@ router.get('/available', async (req, res) => {
             .limit(600)
             .lean();
 
-        const result = tuitions.reverse();
+        const result = tuitions.reverse().map(mergeWantedTeacherWithRequirement);
         availableCache.available = result;
         availableCache.availableExpiresAt = now + 45000; // 45s TTL
 
@@ -99,10 +109,11 @@ router.get('/available-web', async (req, res) => {
             .limit(600)
             .lean();
 
-        availableCache.availableWeb = tuitions;
+        const result = tuitions.map(mergeWantedTeacherWithRequirement);
+        availableCache.availableWeb = result;
         availableCache.availableWebExpiresAt = now + 45000; // 45s TTL
 
-        res.json(tuitions);
+        res.json(result);
     } catch (err) {
         res.status(500).json({ message: err.message });
     }
@@ -126,7 +137,7 @@ router.get('/byCodePublic', async (req, res) => {
         if (!tuition) {
             return res.status(404).json({ message: 'Tuition not found' });
         }
-        res.json(tuition);
+        res.json(mergeWantedTeacherWithRequirement(tuition));
     } catch (err) {
         res.status(500).json({ message: err.message });
     }
@@ -621,11 +632,19 @@ router.get('/alert-today', authMiddleware, async (req, res) => {
 
         const endUTC = new Date(endOfDayBD.toLocaleString('en-US', { timeZone: 'UTC' }));
 
-        const { assignedTo } = req.query;
+        const { assignedTo, status, excludeStatus } = req.query;
         const filter = {
             nextUpdateDate: { $gte: new Date('2024-12-01T00:00:00.000Z'), $lte: endUTC },
             isSoftDelete: false
         };
+
+        if (status) {
+            filter.status = new RegExp(`^${String(status).trim().replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}$`, 'i');
+        } else if (excludeStatus) {
+            filter.status = {
+                $not: new RegExp(`^${String(excludeStatus).trim().replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}$`, 'i')
+            };
+        }
 
         if (assignedTo) {
             if (assignedTo === 'unassigned') {
@@ -1252,6 +1271,7 @@ router.post('/add', authMiddleware, async (req, res) => {
         tuitionCode,
         isPublish,
         wantedTeacher,
+        requirement,
         student,
         createdBy,
         class: className,
@@ -1386,6 +1406,7 @@ router.post('/add', authMiddleware, async (req, res) => {
             isPublish: isPublishBool,
             lastPublishedDate: isPublishBool ? new Date() : null,
             wantedTeacher,
+            requirement: requirement || '',
             student,
             createdBy,
             class: className,
