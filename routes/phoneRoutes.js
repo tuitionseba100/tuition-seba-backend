@@ -101,12 +101,8 @@ router.post('/add', async (req, res) => {
     const { phone, note, isActive, isBest, isSpam, isExpress, isBestGuardian, isBanned, createdBy, lastFollowUpDate, lastFollowUpComment, nextFollowUpDate, nextFollowUpComment } = req.body;
 
     try {
-        const requiresFollowUp = Boolean(isSpam) || Boolean(isBanned);
-        if (requiresFollowUp && (!nextFollowUpDate || isNaN(new Date(nextFollowUpDate).getTime()))) {
-            return res.status(400).json({ message: 'Next Follow Up Date is required when Spam or Banned is selected.' });
-        }
-        if (nextFollowUpDate && isNaN(new Date(nextFollowUpDate).getTime())) {
-            return res.status(400).json({ message: 'Invalid Next Follow Up Date.' });
+        if (!nextFollowUpDate || isNaN(new Date(nextFollowUpDate).getTime())) {
+            return res.status(400).json({ message: 'Next Follow Up Date is required.' });
         }
 
         let normalizedPhone = phone;
@@ -201,6 +197,10 @@ router.put('/edit/:id', async (req, res) => {
                 }
             }
             normalizedPhone = inputNumbers.join('/');
+        }
+
+        if (!req.body.nextFollowUpDate || isNaN(new Date(req.body.nextFollowUpDate).getTime())) {
+            return res.status(400).json({ message: 'Next Follow Up Date is required.' });
         }
 
         const oldPhone = await Phone.findById(req.params.id).lean();
