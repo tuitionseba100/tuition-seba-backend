@@ -19,5 +19,9 @@ const serviceChargeSchema = new mongoose.Schema({
     status: { type: String, default: '' }
 });
 
+serviceChargeSchema.index({ teacherCode: 1, status: 1 });
+serviceChargeSchema.index({ personalPhone: 1, status: 1 });
+serviceChargeSchema.index({ paymentNumber: 1, status: 1 });
+
 const ServiceCharge = mongoose.model('ServiceCharge', serviceChargeSchema);
 module.exports = ServiceCharge;

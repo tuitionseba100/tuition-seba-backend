@@ -84,7 +84,7 @@ async function enrichAppliesWithDue(applyList, { includeCancelledCount = false }
 
     const regTeachers = teacherQuery.length > 0
         ? await RegTeacher.find({ $or: teacherQuery })
-            .select('phone whatsapp alternativePhone premiumCode status isBanned isSpam isBest isExpress')
+            .select('phone whatsapp alternativePhone premiumCode status isInfoVerified isBanned isSpam isBest isExpress')
             .lean()
         : [];
 
@@ -358,6 +358,7 @@ async function enrichAppliesWithDue(applyList, { includeCancelledCount = false }
         }
 
         let regTeacherStatus = apply.regTeacherStatus || '';
+        let isInfoVerified = null;
         let isBanned = !!apply.isBanned;
         let isSpam = !!apply.isSpam;
         let isBest = !!apply.isBest;
@@ -367,6 +368,8 @@ async function enrichAppliesWithDue(applyList, { includeCancelledCount = false }
             if (teachersByCode.has(c)) {
                 const t = teachersByCode.get(c);
                 if (!regTeacherStatus && t.status) regTeacherStatus = t.status;
+                if (isInfoVerified === null) isInfoVerified = Boolean(t.isInfoVerified);
+                else if (t.isInfoVerified) isInfoVerified = true;
                 if (t.isBanned) isBanned = true;
                 if (t.isSpam) isSpam = true;
                 if (t.isBest) isBest = true;
@@ -379,6 +382,8 @@ async function enrichAppliesWithDue(applyList, { includeCancelledCount = false }
                 const list = teachersByPhone10.get(k);
                 list.forEach(t => {
                     if (!regTeacherStatus && t.status) regTeacherStatus = t.status;
+                    if (isInfoVerified === null) isInfoVerified = Boolean(t.isInfoVerified);
+                    else if (t.isInfoVerified) isInfoVerified = true;
                     if (t.isBanned) isBanned = true;
                     if (t.isSpam) isSpam = true;
                     if (t.isBest) isBest = true;
@@ -390,6 +395,7 @@ async function enrichAppliesWithDue(applyList, { includeCancelledCount = false }
         return {
             ...apply,
             regTeacherStatus,
+            isInfoVerified,
             isBanned,
             isSpam,
             isBest,
@@ -646,7 +652,9 @@ router.get('/summary', authMiddleware, async (req, res) => {
             requestedForPayment: 0
         };
 
+        let total = 0;
         countsAggregation.forEach(item => {
+            total += item.count || 0;
             const stat = item._id?.toLowerCase();
             if (stat === 'pending') counts.pending = item.count;
             else if (stat === 'called (interested)') counts.calledInterested = item.count;
@@ -655,8 +663,6 @@ router.get('/summary', authMiddleware, async (req, res) => {
             else if (stat === 'shortlisted') counts.shortlisted = item.count;
             else if (stat === 'requested for payment') counts.requestedForPayment = item.count;
         });
-
-        const total = await TuitionApply.countDocuments(filter);
 
         res.json({
             ...counts,
