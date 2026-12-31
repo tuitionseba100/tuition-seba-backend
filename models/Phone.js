@@ -19,6 +19,7 @@ const phoneSchema = new mongoose.Schema({
 });
 
 phoneSchema.index({ phone: 1 });
+phoneSchema.index({ nextFollowUpDate: 1 });
 
 const Phone = mongoose.model('Phone', phoneSchema);
 module.exports = Phone;

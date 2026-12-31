@@ -8,9 +8,21 @@ const { logActivity, getDifferences } = require('../utils/activityLogger');
 // Protect all phone management endpoints with authentication
 router.use(authMiddleware);
 
+const getFollowUpTodayRange = () => {
+    const nowBD = new Date().toLocaleString('en-US', { timeZone: 'Asia/Dhaka' });
+    const todayBD = new Date(nowBD);
+    const endOfDayBD = new Date(todayBD);
+    endOfDayBD.setHours(23, 59, 59, 999);
+    const endUTC = new Date(endOfDayBD.toLocaleString('en-US', { timeZone: 'UTC' }));
+    return {
+        $gte: new Date('2024-12-01T00:00:00.000Z'),
+        $lte: endUTC
+    };
+};
+
 router.get('/all', async (req, res) => {
     try {
-        const { page = 1, limit = 10, phone, type } = req.query;
+        const { page = 1, limit = 10, phone, type, followUpToday } = req.query;
         const query = {};
 
         if (phone) {
@@ -29,11 +41,17 @@ router.get('/all', async (req, res) => {
             query.isBanned = true;
         }
 
+        if (followUpToday === 'true') {
+            query.nextFollowUpDate = getFollowUpTodayRange();
+        }
+
         const totalRecords = await Phone.countDocuments(query);
+        const sortOrder = followUpToday === 'true' ? { nextFollowUpDate: 1, createdAt: -1 } : { createdAt: -1 };
         const data = await Phone.find(query)
-            .sort({ createdAt: -1 })
+            .sort(sortOrder)
             .skip((page - 1) * limit)
-            .limit(parseInt(limit));
+            .limit(parseInt(limit))
+            .lean();
 
         res.json({
             data,
@@ -247,25 +265,33 @@ router.delete('/delete/:id', authMiddleware, superadminOnly, async (req, res) =>
 // Follow-up today alert
 router.get('/alert-today', async (req, res) => {
     try {
-        const nowBD = new Date().toLocaleString('en-US', { timeZone: 'Asia/Dhaka' });
-        const todayBD = new Date(nowBD);
+        const filter = { nextFollowUpDate: getFollowUpTodayRange() };
 
-        const startOfDayBD = new Date(todayBD);
-        startOfDayBD.setHours(0, 0, 0, 0);
+        if (req.query.countOnly === 'true') {
+            const count = await Phone.countDocuments(filter);
+            return res.json({ count });
+        }
 
-        const endOfDayBD = new Date(todayBD);
-        endOfDayBD.setHours(23, 59, 59, 999);
+        if (req.query.page || req.query.limit) {
+            const page = Math.max(1, parseInt(req.query.page) || 1);
+            const limit = Math.min(100, Math.max(1, parseInt(req.query.limit) || 50));
+            const [totalRecords, data] = await Promise.all([
+                Phone.countDocuments(filter),
+                Phone.find(filter)
+                    .sort({ nextFollowUpDate: 1 })
+                    .skip((page - 1) * limit)
+                    .limit(limit)
+                    .lean()
+            ]);
+            return res.json({
+                data,
+                currentPage: page,
+                totalPages: Math.max(1, Math.ceil(totalRecords / limit)),
+                totalRecords
+            });
+        }
 
-        const startUTC = new Date(startOfDayBD.toLocaleString('en-US', { timeZone: 'UTC' }));
-        const endUTC = new Date(endOfDayBD.toLocaleString('en-US', { timeZone: 'UTC' }));
-
-        const data = await Phone.find({
-            nextFollowUpDate: {
-                $gte: new Date('2024-12-01T00:00:00.000Z'),
-                $lte: endUTC
-            }
-        }).sort({ nextFollowUpDate: 1 }).lean();
-
+        const data = await Phone.find(filter).sort({ nextFollowUpDate: 1 }).lean();
         res.json(data);
     } catch (err) {
         res.status(500).json({ message: err.message });
