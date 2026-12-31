@@ -101,8 +101,12 @@ router.post('/add', async (req, res) => {
     const { phone, note, isActive, isBest, isSpam, isExpress, isBestGuardian, isBanned, createdBy, lastFollowUpDate, lastFollowUpComment, nextFollowUpDate, nextFollowUpComment } = req.body;
 
     try {
-        if (!nextFollowUpDate || isNaN(new Date(nextFollowUpDate).getTime())) {
-            return res.status(400).json({ message: 'Next Follow Up Date is required.' });
+        const requiresFollowUp = Boolean(isSpam) || Boolean(isBanned);
+        if (requiresFollowUp && (!nextFollowUpDate || isNaN(new Date(nextFollowUpDate).getTime()))) {
+            return res.status(400).json({ message: 'Next Follow Up Date is required when Spam or Banned is selected.' });
+        }
+        if (nextFollowUpDate && isNaN(new Date(nextFollowUpDate).getTime())) {
+            return res.status(400).json({ message: 'Invalid Next Follow Up Date.' });
         }
 
         let normalizedPhone = phone;
@@ -142,7 +146,7 @@ router.post('/add', async (req, res) => {
         }
 
         const localTime = moment().utcOffset(6 * 60).format("YYYY-MM-DD HH:mm:ss");
-        const newPhone = new Phone({ phone: normalizedPhone, note, isActive, isBest, isSpam, isExpress, isBestGuardian, isBanned, createdBy, lastFollowUpDate, lastFollowUpComment, nextFollowUpDate, nextFollowUpComment, createdAt: localTime });
+        const newPhone = new Phone({ phone: normalizedPhone, note, isActive, isBest, isSpam, isExpress, isBestGuardian, isBanned, createdBy, lastFollowUpDate, lastFollowUpComment, nextFollowUpDate: nextFollowUpDate || null, nextFollowUpComment, createdAt: localTime });
         await newPhone.save();
         await logActivity(
             req,
