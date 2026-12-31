@@ -59,6 +59,8 @@ const availableCache = {
     }
 };
 
+const { mergeClassWithClassType } = require('../utils/classFilterUtils');
+
 const EXCLUDE_AVAILABLE_FIELDS = '-status -guardianNumber -tutorNumber -createdBy -updatedBy -lastAvailableCheck -lastUpdate -lastUpdateComment -nextUpdateDate -nextUpdateComment -comment1 -comment2 -isPaymentCreated -updatedAt -agentComment -tuitionCancelReason -guardianBehavior -confirmationFollowUps -assignedTo -previousAssignedTo -note -isSpamGuardian -isBestGuardian -taskAssignedTo -isGuardianSmsSent -isGuardianNoResponseSmsSent -guardian_source_medium -cancellationReason -subStatus -statusChangedAt -isReviewDone -isProposal -isUrgent -tuitionType -isSoftDelete -isPublish -__v';
 
 const mergeWantedTeacherWithRequirement = (doc) => {
@@ -85,7 +87,9 @@ router.get('/available', async (req, res) => {
             .limit(600)
             .lean();
 
-        const result = tuitions.reverse().map(mergeWantedTeacherWithRequirement);
+        const result = tuitions
+            .reverse()
+            .map((doc) => mergeClassWithClassType(mergeWantedTeacherWithRequirement(doc)));
         availableCache.available = result;
         availableCache.availableExpiresAt = now + 45000; // 45s TTL
 
@@ -1275,6 +1279,7 @@ router.post('/add', authMiddleware, async (req, res) => {
         student,
         createdBy,
         class: className,
+        classType,
         medium,
         institute,
         subject,
@@ -1410,6 +1415,7 @@ router.post('/add', authMiddleware, async (req, res) => {
             student,
             createdBy,
             class: className,
+            classType: Array.isArray(classType) ? classType : (classType ? [classType] : []),
             medium,
             institute,
             subject,

@@ -9,6 +9,7 @@ const tuitionSchema = new mongoose.Schema({
     student: String,
     institute: String,
     class: String,
+    classType: { type: [String], default: [] },
     medium: String,
     subject: String,
     time: String,
