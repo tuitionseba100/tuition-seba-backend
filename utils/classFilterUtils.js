@@ -63,8 +63,46 @@ const matchesClassCategory = (rawClass, selectedCategory) => {
 };
 
 /**
+ * Legacy TSF-APP APK matcher (before app update): used by mergeClassWithClassType
+ * so we append the category label whenever the deployed app wouldn't match `cls` on its own.
+ */
+const matchesLegacyAppClassCategory = (rawClass, selectedCategory) => {
+    const v = String(rawClass || '').trim().toLowerCase();
+    if (!v) return false;
+    switch (selectedCategory) {
+        case 'play_kg':
+            return /(?:play|nurs[euai]*ry|nuersar[yi]|nursar[yi]|kg|prep|pre-?\s*school|pre-?\s*primary|pre-?\s*one|shish?u|প্লে)/i.test(v);
+        case '1_5': {
+            const cleaned = v.replace(/\b(?:hsc|ssc|o-?level|a-?level)[\s-]*(?:20)?\d{2}\b/gi, ' ');
+            return /(?:^|[^0-9])([1-5])(?![0-9]|st|nd|rd|th|\s*year|\s*month)/i.test(cleaned) ||
+                /\b(one|two|three|four|five)\b/i.test(cleaned);
+        }
+        case '6_8': {
+            const cleaned = v.replace(/\b(?:hsc|ssc|o-?level|a-?level)[\s-]*(?:20)?\d{2}\b/gi, ' ');
+            return /(?:^|[^0-9])([6-8])(?![0-9]|st|nd|rd|th|\s*year)/i.test(cleaned) ||
+                /\b(six|seven|eight)\b/i.test(cleaned);
+        }
+        case '9_10_ssc': {
+            const cleaned = v.replace(/\b(?:hsc|202\d)\b/gi, ' ');
+            return /(?:^|[^0-9])(9|10)(?![0-9]|\s*year)/i.test(cleaned) ||
+                /\b(ssc|new\s*10|old\s*10|nine|ten|dhakil|dakhil)\b/i.test(v);
+        }
+        case 'inter_hsc':
+            return /\b(inter|intermediate|intter|hsc|1st\s*year|2nd\s*year|first\s*year|second\s*year|11|12|alim)\b/i.test(v);
+        case 'o_a_level':
+            return /\b(o-?\s*level|a-?\s*level|igcse)\b/i.test(v);
+        case 'admission_higher':
+            return /(?:admis+ion|addmission|admisssion|honours|honors|versity|university|medical|engineering|bba|mba|bcs|polytechnic|viva|ielts)/i.test(v);
+        case 'others':
+            return !SPECIFIC_CLASS_CATEGORIES.some((cat) => matchesLegacyAppClassCategory(rawClass, cat));
+        default:
+            return true;
+    }
+};
+
+/**
  * For TSF-APP backward compatibility: if classType is set and the raw `class`
- * string wouldn't already match every selected category in TSF-APP's matchesClassCategory,
+ * string wouldn't already match every selected category in the deployed TSF-APP's matcher,
  * append the missing category label(s) so the app filter matches accurately without cluttering normal cards.
  */
 const mergeClassWithClassType = (doc) => {
@@ -80,7 +118,7 @@ const mergeClassWithClassType = (doc) => {
             (o) => o.value !== 'All' && (o.label.toLowerCase() === ct.toLowerCase() || o.value.toLowerCase() === ct.toLowerCase())
         );
         if (!option) continue;
-        if (!(cls && matchesClassCategory(cls, option.value))) {
+        if (!(cls && matchesLegacyAppClassCategory(cls, option.value))) {
             missingLabels.push(option.label);
         }
     }
